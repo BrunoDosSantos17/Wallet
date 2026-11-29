@@ -74,13 +74,16 @@ class JnjFlowPostgresTest {
                 .thenThrow(new IllegalStateException("sem câmbio"));
         var wallet = wallets.saveAndFlush(Wallet.builder().name("JNJ fixture " + UUID.randomUUID()).build());
         transactions.create(new CreateTransactionRequest(wallet.getId(), "JNJ", TransactionType.BUY, "stock_abroad", null,
-                BigDecimal.TEN, new BigDecimal("100"), base.minusDays(1).format(DateTimeFormatter.ofPattern("dd/MM/uuuu"))));
+                BigDecimal.TEN, new BigDecimal("100"), base.minusDays(1).format(DateTimeFormatter.ofPattern("dd/MM/uuuu")),
+                com.brunoSantos.wallet_app.transaction.domain.TransactionCurrency.USD, null));
         var position = positions.findByWalletAndAsset(wallet, assets.findById("JNJ").orElseThrow()).orElseThrow();
         assertThat(sync.sync(position.getId(), pay).inseridos()).isEqualTo(1);
         assertThat(sync.sync(position.getId(), pay).existentes()).isEqualTo(1);
         assertThat(walletService.infoBasica(wallet.getId()).rendaMensalEst()).isEqualByComparingTo("68.65");
         var unavailable = walletService.infoBasica(wallet.getId());
         assertThat(unavailable.rendaMensalEst()).isEqualByComparingTo("0.00");
-        assertThat(unavailable.avisos()).containsExactly("ConversaoMoedaIndisponivel");
+        // Missing BRL market quote and unavailable income FX are independent warnings.
+        assertThat(unavailable.patrimonioTotal()).isEqualByComparingTo("0.00");
+        assertThat(unavailable.avisos()).containsExactly("PatrimonioParcial", "ConversaoMoedaIndisponivel");
     }
 }

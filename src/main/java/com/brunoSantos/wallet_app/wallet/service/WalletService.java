@@ -87,6 +87,9 @@ public class WalletService {
                 month.atDay(1), month.plusMonths(1).atDay(1), "USD");
         BigDecimal totalIncome = income == null ? BigDecimal.ZERO : income;
         List<String> warnings = new java.util.ArrayList<>();
+        if (positions.stream().anyMatch(position -> position.getAsset().marketPriceInBrl() == null)) {
+            warnings.add("PatrimonioParcial");
+        }
         if (usd != null && usd.signum() != 0) {
             try {
                 var response = awesomeApiClient.getRawQuote("USD-BRL");
@@ -148,7 +151,7 @@ public class WalletService {
     }
 
     private BigDecimal marketValue(AssetPosition position) {
-        BigDecimal currentPrice = position.getAsset().getCurrentPrice();
+        BigDecimal currentPrice = position.getAsset().marketPriceInBrl();
         if (currentPrice == null || position.getQuantity() == null) {
             return BigDecimal.ZERO;
         }

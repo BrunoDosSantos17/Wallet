@@ -72,18 +72,21 @@ class WalletServiceTest {
                 .name("Petrobras")
                 .type(AssetType.STOCK)
                 .currentPrice(new BigDecimal("40.00"))
+                .quoteCurrency("BRL")
                 .build();
         Asset vale3 = Asset.builder()
                 .ticker("VALE3")
                 .name("Vale")
                 .type(AssetType.STOCK)
                 .currentPrice(new BigDecimal("60.00"))
+                .quoteCurrency("BRL")
                 .build();
         Asset hglg11 = Asset.builder()
                 .ticker("HGLG11")
                 .name("Fundo Logístico")
                 .type(AssetType.FII)
                 .currentPrice(new BigDecimal("50.00"))
+                .quoteCurrency("BRL")
                 .build();
         when(walletRepository.findById(1L)).thenReturn(Optional.of(wallet));
         when(assetPositionRepository.findAllByWallet(wallet)).thenReturn(List.of(
@@ -109,7 +112,7 @@ class WalletServiceTest {
     void preserves_fractional_units_and_counts_positions_with_missing_prices() {
         Wallet wallet = Wallet.builder().id(1L).build();
         Asset unknown = Asset.builder().ticker("A").currentPrice(null).build();
-        Asset zero = Asset.builder().ticker("B").currentPrice(BigDecimal.ZERO).build();
+        Asset zero = Asset.builder().ticker("B").currentPrice(BigDecimal.ZERO).quoteCurrency("BRL").build();
         when(walletRepository.findById(1L)).thenReturn(Optional.of(wallet));
         when(assetPositionRepository.findAllByWallet(wallet)).thenReturn(List.of(
                 AssetPosition.builder().asset(unknown).quantity(new BigDecimal("1.123456789012")).build(),
@@ -143,6 +146,23 @@ class WalletServiceTest {
         var result = walletService.infoBasica(1L);
         assertThat(result.rendaMensalEst()).isEqualByComparingTo("10.00");
         assertThat(result.avisos()).containsExactly("ConversaoMoedaIndisponivel");
+    }
+
+    @Test
+    void excludes_foreign_and_unknown_quotes_from_brl_totals_and_distribution_without_converting() {
+        var wallet=Wallet.builder().id(1L).build();
+        when(walletRepository.findById(1L)).thenReturn(Optional.of(wallet));
+        when(assetPositionRepository.findAllByWallet(wallet)).thenReturn(List.of(
+                AssetPosition.builder().asset(Asset.builder().type(AssetType.STOCK).currentPrice(BigDecimal.TEN).quoteCurrency("BRL").build()).quantity(new BigDecimal("2")).build(),
+                AssetPosition.builder().asset(Asset.builder().type(AssetType.STOCK).currentPrice(new BigDecimal("100")).quoteCurrency("USD").build()).quantity(new BigDecimal("3")).build(),
+                AssetPosition.builder().asset(Asset.builder().type(AssetType.STOCK).currentPrice(new BigDecimal("200")).build()).quantity(new BigDecimal("4")).build()));
+        var result=walletService.infoBasica(1L);
+        assertThat(result.patrimonioTotal()).isEqualByComparingTo("20");
+        assertThat(result.ativosCarteira()).isEqualTo(3);
+        assertThat(result.distribuicao().getFirst().valor()).isEqualTo("20");
+        assertThat(result.distribuicao().getFirst().quantidade()).isEqualTo("9");
+        assertThat(result.avisos()).containsExactly("PatrimonioParcial");
+        org.mockito.Mockito.verifyNoInteractions(awesomeApiClient);
     }
 
     @Test

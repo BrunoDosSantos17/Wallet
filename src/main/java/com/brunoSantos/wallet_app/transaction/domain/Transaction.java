@@ -36,6 +36,21 @@ public class Transaction {
     @Column(precision = FinancialPrecision.PRICE_PRECISION, scale = FinancialPrecision.PRICE_SCALE)
     private BigDecimal price;
 
+    @Enumerated(EnumType.STRING)
+    @Column(length = 3)
+    private TransactionCurrency currency;
+
+    @Enumerated(EnumType.STRING)
+    @Column(length = 3)
+    private TransactionCurrency originalCurrency;
+
+    @Column(precision = FinancialPrecision.PRICE_PRECISION, scale = FinancialPrecision.PRICE_SCALE)
+    private BigDecimal originalPrice;
+
+    // PostgreSQL NUMERIC preserves the provider rate without imposing a scale.
+    @Column(columnDefinition = "numeric")
+    private BigDecimal exchangeRate;
+
     private LocalDate date;
 
     private LocalDate dataTransaction;

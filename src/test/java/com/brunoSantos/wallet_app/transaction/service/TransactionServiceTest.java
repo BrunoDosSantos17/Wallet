@@ -52,13 +52,20 @@ class TransactionServiceTest {
 
     private TransactionService transactionService;
 
+    private CreateTransactionRequest manual(CreateTransactionRequest request) {
+        return new CreateTransactionRequest(request.walletId(), request.ticker(), request.type(), request.assetType(),
+                request.lastPrice(), request.quantity(), request.price(), request.date(),
+                com.brunoSantos.wallet_app.transaction.domain.TransactionCurrency.BRL, null);
+    }
+
     private Wallet wallet;
     private Asset asset;
 
     @BeforeEach
     void setUp() {
         transactionService = new TransactionService(transactionRepository, walletRepository, assetRepository,
-                positionRepository, assetProvider, smarterAssetProvider);
+                positionRepository, assetProvider, smarterAssetProvider,
+                new TransactionCurrencyPolicy(mock(TransactionExchangeRateService.class)));
         wallet = Wallet.builder().id(1L).name("Main").build();
 
         asset = Asset.builder()
@@ -72,6 +79,21 @@ class TransactionServiceTest {
             return new AssetTickerResult(ticker, ticker, false, ticker, ticker, "stock", "stock",
                     "B3", "BRL", null, null, true, null);
         });
+    }
+
+    @Test
+    void manual_price_above_limit_is_rejected_by_both_overloads_before_any_dependency() {
+        for (String price : new String[]{"1000000.01", "1000001", "9007199254740993.12"}) {
+            var request = manual(new CreateTransactionRequest(1L, "PETR4", TransactionType.BUY, "stock", null,
+                    BigDecimal.ONE, new BigDecimal(price), "01/01/2026"));
+            assertThatThrownBy(() -> transactionService.create(request))
+                    .isInstanceOf(com.brunoSantos.wallet_app.transaction.exception.TransactionException.class)
+                    .hasMessage(CreateTransactionRequest.UNIT_PRICE_LIMIT_MESSAGE);
+            assertThatThrownBy(() -> transactionService.create(request, null))
+                    .hasMessage(CreateTransactionRequest.UNIT_PRICE_LIMIT_MESSAGE);
+        }
+        verifyNoInteractions(transactionRepository, walletRepository, assetRepository, positionRepository,
+                assetProvider, smarterAssetProvider);
     }
 
     @Test
@@ -113,7 +135,7 @@ class TransactionServiceTest {
                 BigDecimal.ONE, BigDecimal.TEN, "01/01/2024");
         when(walletRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(wallet));
         when(transactionRepository.findLatestDate(1L, "PETR4")).thenReturn(java.time.LocalDate.of(2024, 1, 2));
-        assertThatThrownBy(() -> transactionService.create(request)).hasMessageContaining("retroativa");
+        assertThatThrownBy(() -> transactionService.create(manual(request))).hasMessageContaining("retroativa");
         verifyNoInteractions(positionRepository, assetRepository);
         verify(transactionRepository, never()).save(any());
     }
@@ -146,7 +168,7 @@ class TransactionServiceTest {
         when(transactionRepository.save(any(Transaction.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
 
-        var result = transactionService.create(request);
+        var result = transactionService.create(manual(request));
 
         assertThat(result.getType()).isEqualTo(TransactionType.BUY);
         assertThat(result.getAsset()).isSameAs(asset);
@@ -176,7 +198,7 @@ class TransactionServiceTest {
         when(transactionRepository.save(any(Transaction.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
 
-        Transaction saved = transactionService.create(request, tickerInfo);
+        Transaction saved = transactionService.createImported(request, tickerInfo);
 
         assertThat(position.getQuantity()).isEqualByComparingTo("1.123456789013");
         assertThat(saved.getQuantity()).isEqualByComparingTo("1.123456789013");
@@ -192,7 +214,7 @@ class TransactionServiceTest {
         var tickerInfo = new AssetTickerResult("PETR4", "PETR4", false, "PETR4", "PETR4",
                 "stock", "stock", "B3", "BRL", null, null, true, null);
 
-        assertThatThrownBy(() -> transactionService.create(request, tickerInfo))
+        assertThatThrownBy(() -> transactionService.create(manual(request), tickerInfo))
                 .isInstanceOf(com.brunoSantos.wallet_app.transaction.exception.TransactionException.class)
                 .hasMessageContaining("após o arredondamento");
         verifyNoInteractions(walletRepository, assetRepository, positionRepository, transactionRepository);
@@ -221,10 +243,10 @@ class TransactionServiceTest {
         when(transactionRepository.save(any(Transaction.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
 
-        var result = transactionService.create(request);
+        var result = transactionService.create(manual(request));
 
         assertThat(result.getAsset().getTicker()).isEqualTo("VALE3");
-        assertThat(result.getAsset().getCurrentPrice()).isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(result.getAsset().getCurrentPrice()).isNull();
         verify(assetRepository).save(result.getAsset());
         verify(positionRepository).save(argThat(position ->
                 position.getAsset() == result.getAsset()
@@ -256,7 +278,7 @@ class TransactionServiceTest {
         when(transactionRepository.save(any(Transaction.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
 
-        var result = transactionService.create(request);
+        var result = transactionService.create(manual(request));
 
         assertThat(result.getAsset()).isSameAs(asset);
         assertThat(asset.getCurrentPrice()).isEqualByComparingTo("38.75");
@@ -270,7 +292,7 @@ class TransactionServiceTest {
         var request = new CreateTransactionRequest(1L, "PETR4", null, "stock", null,
                 BigDecimal.ONE, BigDecimal.TEN, "01/01/2024");
 
-        assertThatThrownBy(() -> transactionService.create(request))
+        assertThatThrownBy(() -> transactionService.create(manual(request)))
                 .isInstanceOf(com.brunoSantos.wallet_app.transaction.exception.TransactionException.class)
                 .hasMessageContaining("Tipo de transação");
         verifyNoInteractions(walletRepository, assetRepository, positionRepository, transactionRepository);
@@ -282,7 +304,7 @@ class TransactionServiceTest {
                 BigDecimal.ONE, BigDecimal.TEN, "31/02/2024");
         when(walletRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(wallet));
 
-        assertThatThrownBy(() -> transactionService.create(request))
+        assertThatThrownBy(() -> transactionService.create(manual(request)))
                 .isInstanceOf(com.brunoSantos.wallet_app.transaction.exception.TransactionException.class)
                 .hasMessageContaining("Data inválida");
         verify(transactionRepository, never()).save(any(Transaction.class));
@@ -309,7 +331,7 @@ class TransactionServiceTest {
         when(transactionRepository.save(any(Transaction.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
 
-        transactionService.create(request);
+        transactionService.create(manual(request));
 
         verify(positionRepository).save(any(AssetPosition.class));
     }
@@ -331,7 +353,7 @@ class TransactionServiceTest {
         when(walletRepository.findByIdForUpdate(99L)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() ->
-                transactionService.create(request)
+                transactionService.create(manual(request))
         ).isInstanceOf(WalletNotFoundException.class);
     }
 
@@ -353,6 +375,7 @@ class TransactionServiceTest {
                 .wallet(wallet)
                 .asset(asset)
                 .quantity(BigDecimal.valueOf(10))
+                .currency(com.brunoSantos.wallet_app.transaction.domain.TransactionCurrency.BRL)
                 .averagePrice(BigDecimal.valueOf(100))
                 .build();
 
@@ -363,7 +386,7 @@ class TransactionServiceTest {
         when(transactionRepository.save(any(Transaction.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
 
-        transactionService.create(request);
+        transactionService.create(manual(request));
 
         assertThat(position.getQuantity()).isEqualByComparingTo("5");
 
