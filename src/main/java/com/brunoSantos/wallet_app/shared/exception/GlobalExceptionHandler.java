@@ -27,6 +27,8 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(java.util.Map.of(
                 "code", "CONVERSION_REQUIRED", "message", ex.getMessage(),
                 "positionVersion", ex.getPositionVersion(), "operationKey", ex.getOperationKey()));
+    }
+
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<ErrorResponse> handleUploadSize(MaxUploadSizeExceededException ex) {
         return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)

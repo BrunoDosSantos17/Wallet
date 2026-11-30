@@ -31,10 +31,10 @@ jobs:
 
     steps:
       - name: Checkout do código
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Configurar JDK 25
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           java-version: '25'
           distribution: 'temurin'
@@ -54,12 +54,12 @@ jobs:
             grep -Eq '<testsuite .*tests="[1-9][0-9]*"' "$report"
             grep -Eq '<testsuite .*skipped="0"' "$report"
           done
-      - name: Suíte e package
-        run: mvn -B package
+      - name: Suíte, package e cobertura
+        run: mvn -B verify
 
       - name: Publicar relatório de testes
-        if: always()
-        uses: dorny/test-reporter@v1
+        if: ${{ always() && hashFiles('**/surefire-reports/*.xml') != '' }}
+        uses: dorny/test-reporter@v2
         with:
           name: Resultados dos Testes
           path: '**/surefire-reports/*.xml'
