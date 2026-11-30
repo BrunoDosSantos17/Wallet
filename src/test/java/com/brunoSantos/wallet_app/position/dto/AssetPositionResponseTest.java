@@ -16,7 +16,7 @@ class AssetPositionResponseTest {
     void separates_historical_cost_from_market_value_for_fractional_quantity() {
         LocalDateTime update = LocalDateTime.of(2026, 11, 14, 10, 15, 30);
         Asset asset = Asset.builder().ticker("PETR4").name("Petrobras").type(AssetType.STOCK)
-                .currentPrice(new BigDecimal("40.12345678")).lastUpdate(update).build();
+                .currentPrice(new BigDecimal("40.12345678")).quoteCurrency("BRL").lastUpdate(update).build();
         AssetPosition position = AssetPosition.builder().asset(asset)
                 .quantity(new BigDecimal("1.123456789012"))
                 .averagePrice(new BigDecimal("30.12345678")).build();
@@ -50,7 +50,7 @@ class AssetPositionResponseTest {
 
     @Test
     void zero_position_with_known_price_has_numeric_zero_market_value() {
-        Asset asset = Asset.builder().currentPrice(new BigDecimal("42.00")).build();
+        Asset asset = Asset.builder().currentPrice(new BigDecimal("42.00")).quoteCurrency("BRL").build();
         AssetPosition position = AssetPosition.builder().asset(asset).quantity(BigDecimal.ZERO)
                 .averagePrice(BigDecimal.ZERO).build();
 
@@ -63,7 +63,7 @@ class AssetPositionResponseTest {
 
     @Test
     void persisted_zero_price_is_not_a_missing_price() {
-        Asset asset = Asset.builder().currentPrice(BigDecimal.ZERO).build();
+        Asset asset = Asset.builder().currentPrice(BigDecimal.ZERO).quoteCurrency("BRL").build();
         AssetPosition position = AssetPosition.builder().asset(asset).quantity(BigDecimal.ONE)
                 .averagePrice(BigDecimal.ONE).build();
 
@@ -71,5 +71,20 @@ class AssetPositionResponseTest {
 
         assertThat(result.currentPrice()).isEqualTo(BigDecimal.ZERO);
         assertThat(result.marketValue()).isEqualTo(new BigDecimal("0.00"));
+    }
+
+    @Test
+    void cost_currency_does_not_authorize_a_foreign_or_unknown_market_price() {
+        for(String quoteCurrency:new String[]{null,"USD"}) {
+            var position=AssetPosition.builder().asset(Asset.builder().currentPrice(new BigDecimal("123.45"))
+                    .quoteCurrency(quoteCurrency).lastUpdate(LocalDateTime.now()).build())
+                    .currency(com.brunoSantos.wallet_app.transaction.domain.TransactionCurrency.USD)
+                    .quantity(BigDecimal.ONE).averagePrice(BigDecimal.TEN).build();
+            var response=AssetPositionResponse.fromEntity(position);
+            assertThat(response.currency()).isEqualTo(com.brunoSantos.wallet_app.transaction.domain.TransactionCurrency.USD);
+            assertThat(response.averagePrice()).isEqualByComparingTo("10");
+            assertThat(response.currentPrice()).isNull();assertThat(response.marketValue()).isNull();
+            assertThat(response.quoteCurrency()).isNull();assertThat(response.lastPriceUpdate()).isNull();
+        }
     }
 }

@@ -33,6 +33,7 @@ class WalletControllerTest {
     void get_wallet_serializes_existing_fields_and_market_fields_as_json_numbers_and_local_time() throws Exception {
         Asset asset = Asset.builder().ticker("PETR4").name("Petrobras").type(AssetType.STOCK)
                 .currentPrice(new BigDecimal("40.00000000"))
+                .quoteCurrency("BRL")
                 .lastUpdate(LocalDateTime.of(2026, 11, 14, 10, 15, 30)).build();
         when(walletService.findById(1L)).thenReturn(wallet(AssetPosition.builder().asset(asset)
                 .quantity(new BigDecimal("1.500000000000"))
@@ -55,7 +56,7 @@ class WalletControllerTest {
     @Test
     void get_wallet_serializes_missing_quote_as_null_and_zero_balance_as_number() throws Exception {
         Asset unknown = Asset.builder().ticker("SEM").lastUpdate(LocalDateTime.of(2026, 1, 1, 0, 0)).build();
-        Asset zeroBalance = Asset.builder().ticker("ZERO").currentPrice(new BigDecimal("10.00")).build();
+        Asset zeroBalance = Asset.builder().ticker("ZERO").currentPrice(new BigDecimal("10.00")).quoteCurrency("BRL").build();
         when(walletService.findById(2L)).thenReturn(Wallet.builder().id(2L).name("Principal")
                 .positions(List.of(
                         AssetPosition.builder().asset(unknown).quantity(BigDecimal.ONE).averagePrice(BigDecimal.ONE).build(),

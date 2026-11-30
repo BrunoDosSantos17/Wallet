@@ -10,6 +10,7 @@ import com.brunoSantos.wallet_app.position.repository.AssetPositionRepository;
 import com.brunoSantos.wallet_app.transaction.domain.Transaction;
 import com.brunoSantos.wallet_app.transaction.domain.TransactionType;
 import com.brunoSantos.wallet_app.transaction.dto.CreateTransactionRequest;
+import com.brunoSantos.wallet_app.transaction.dto.TransactionOptions;
 import com.brunoSantos.wallet_app.transaction.repository.TransactionRepository;
 import com.brunoSantos.wallet_app.transaction.exception.TransactionException;
 import com.brunoSantos.wallet_app.transaction.exception.DuplicateImportException;
@@ -39,13 +40,16 @@ public class TransactionService {
     private final AssetPositionRepository positionRepository;
     private final AssetProvider assetProvider;
     private final SmarterAssetProvider smarterAssetProvider;
+    private final TransactionCurrencyPolicy currencyPolicy;
 
     private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/uuuu")
             .withResolverStyle(ResolverStyle.STRICT);
+    private static final BigDecimal MAX_MANUAL_UNIT_PRICE = new BigDecimal(CreateTransactionRequest.MAX_MANUAL_UNIT_PRICE);
 
     @Transactional
     public Transaction create(CreateTransactionRequest request) {
         validateRequest(request);
+        validateManualRequest(request);
         String ticker = request.ticker().trim().toUpperCase(Locale.ROOT);
         var provider = "stock_abroad".equalsIgnoreCase(request.assetType()) ? smarterAssetProvider : assetProvider;
         return createValidated(request, ticker, provider.validate(ticker), false);
@@ -55,6 +59,7 @@ public class TransactionService {
     public Transaction create(CreateTransactionRequest request,
                               com.brunoSantos.wallet_app.asset.provider.AssetTickerResult tickerInfo) {
         validateRequest(request);
+        validateManualRequest(request);
         String ticker = request.ticker().trim().toUpperCase(Locale.ROOT);
         return createValidated(request, ticker, tickerInfo, false);
     }
@@ -73,6 +78,9 @@ public class TransactionService {
                 || !tickerInfo.symbol().trim().equalsIgnoreCase(ticker)
                 || !Boolean.TRUE.equals(tickerInfo.isActive())) {
             throw new TransactionException("Ticker não localizado ou inativo: " + ticker);
+        }
+        if (!imported && mapAssetType(tickerInfo.assetType()) != mapAssetType(request.assetType())) {
+            throw new TransactionException("O tipo de ativo selecionado não corresponde ao ticker validado.");
         }
         BigDecimal quantity;
         BigDecimal transactionPrice;
@@ -110,38 +118,24 @@ public class TransactionService {
             throw new TransactionException("Operação retroativa não permitida; última data: " + latestDate);
         }
 
-        var price = tickerInfo.lastPrice();
-        if (price != null && price.signum() <= 0) {
-            price = null;
-        }
-        if (price != null) {
-            try {
-                price = FinancialPrecision.normalizePrice(price);
-                if (price.signum() <= 0) price = null;
-            } catch (IllegalArgumentException ex) {
-                price = null;
-            }
-        }
-        var validatedPrice = price;
         var asset = assetRepository.findByTicker(ticker)
                 .orElseGet(() -> assetRepository.save(Asset.builder()
                         .name(tickerInfo.longName() != null ? tickerInfo.longName() : tickerInfo.name())
                         .ticker(ticker)
                         .type(mapAssetType(tickerInfo.assetType()))
-                        .currentPrice(validatedPrice != null ? validatedPrice : BigDecimal.ZERO)
-                        .lastUpdate(validatedPrice != null ? LocalDateTime.now() : null)
                         .build()));
 
         if (asset.getType() != null && mapAssetType(tickerInfo.assetType()) != null && asset.getType() != mapAssetType(tickerInfo.assetType()))
             throw new TransactionException("Ticker já cadastrado com outro tipo de ativo");
 
-        if (validatedPrice != null) {
-            asset.updatePrice(validatedPrice, LocalDateTime.now());
-        }
-
         var position = positionRepository
                 .findByWalletAndAsset(wallet, asset)
                 .orElseGet(() -> createEmptyPosition(wallet, asset));
+
+        var applied = currencyPolicy.apply(request, position, imported);
+        transactionPrice = FinancialPrecision.normalizePrice(applied.price());
+        position.setCurrency(applied.currency());
+        asset.updatePrice(tickerInfo.lastPrice(), tickerInfo.currency(), LocalDateTime.now());
 
         if (request.type() == TransactionType.BUY) {
             position.buy(quantity, transactionPrice);
@@ -157,6 +151,10 @@ public class TransactionService {
                 .type(request.type())
                 .quantity(quantity)
                 .price(transactionPrice)
+                .currency(applied.currency())
+                .originalCurrency(imported ? null : request.currency())
+                .originalPrice(imported ? null : request.price())
+                .exchangeRate(applied.rate())
                 .date(LocalDate.now())
                 .dataTransaction(transactionDate)
                 .importIdentity(importIdentity)
@@ -168,7 +166,9 @@ public class TransactionService {
             return LocalDate.now();
         }
         try {
-            return LocalDate.parse(dateString, DATE_FORMATTER);
+            LocalDate parsed = LocalDate.parse(dateString, DATE_FORMATTER);
+            if (parsed.getYear() < 1) throw new DateTimeParseException("Ano inválido", dateString, 0);
+            return parsed;
         } catch (DateTimeParseException e) {
             throw new TransactionException("Data inválida. Use o formato dd/MM/yyyy");
         }
@@ -189,6 +189,21 @@ public class TransactionService {
         }
         if (request.price() == null || request.price().signum() <= 0) {
             throw new TransactionException("Preço deve ser maior que zero");
+        }
+    }
+
+    private void validateManualRequest(CreateTransactionRequest request) {
+        if (request.price().compareTo(MAX_MANUAL_UNIT_PRICE) > 0) {
+            throw new TransactionException(CreateTransactionRequest.UNIT_PRICE_LIMIT_MESSAGE);
+        }
+        if (request.currency() == null) throw new TransactionException("Moeda é obrigatória: BRL ou USD.");
+        if (request.date() == null || request.date().isBlank()) throw new TransactionException("Data da operação é obrigatória.");
+        if (request.price().scale() > 2) {
+            throw new TransactionException("Preço manual deve ter no máximo duas casas decimais.");
+        }
+        if (request.assetType() == null || TransactionOptions.available()
+                .assetTypes().stream().noneMatch(option -> option.code().equals(request.assetType()))) {
+            throw new TransactionException("Selecione um tipo de ativo válido do catálogo.");
         }
     }
 

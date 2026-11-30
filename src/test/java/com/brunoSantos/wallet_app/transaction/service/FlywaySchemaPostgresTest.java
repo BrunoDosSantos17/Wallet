@@ -20,7 +20,7 @@ class FlywaySchemaPostgresTest {
         String schema = "flyway_test_" + UUID.randomUUID().toString().replace("-", "");
         var flyway = Flyway.configure().dataSource(url, user, password).schemas(schema).defaultSchema(schema).load();
         try {
-            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(5);
+            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(7);
             assertThat(flyway.migrate().migrationsExecuted).isZero();
             flyway.validate();
             try (var c = DriverManager.getConnection(url, user, password); var sql = c.createStatement()) {
@@ -59,7 +59,7 @@ class FlywaySchemaPostgresTest {
                 sql.execute("insert into asset_position(id,wallet_id,asset_ticker,version) values (1,1,'T1',0)");
                 sql.execute("insert into dividendo_recebido(id_asset_position,valor_dividendo,tipo_provento,data_pagamento) values (1,1,'JCP',current_date)");
             }
-            assertThat(Flyway.configure().dataSource(url,user,password).schemas(schema).defaultSchema(schema).load().migrate().migrationsExecuted).isEqualTo(1);
+            assertThat(Flyway.configure().dataSource(url,user,password).schemas(schema).defaultSchema(schema).load().migrate().migrationsExecuted).isEqualTo(3);
             try (var c = DriverManager.getConnection(url,user,password); var sql=c.createStatement()) {
                 sql.execute("set search_path to \"" + schema + "\"");
                 try (var rows=sql.executeQuery("select count(*) from dividendo_recebido")) { assertThat(rows.next()).isTrue(); assertThat(rows.getInt(1)).isEqualTo(1); }

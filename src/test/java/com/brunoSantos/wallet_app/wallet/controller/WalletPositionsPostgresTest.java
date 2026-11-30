@@ -86,8 +86,8 @@ class WalletPositionsPostgresTest {
 
     private void position(long wallet, String suffix, String type, String quantity, String cost, String price, String updated) {
         String ticker = "I1" + suffix + UUID.randomUUID().toString().substring(0, 8);
-        jdbc.update("insert into asset(ticker, name, type, current_price, last_update) values (?, ?, ?, ?, ?::timestamp)",
-                ticker, suffix, type, price == null ? null : new BigDecimal(price), updated);
+        jdbc.update("insert into asset(ticker, name, type, current_price, last_update, quote_currency) values (?, ?, ?, ?, ?::timestamp, ?)",
+                ticker, suffix, type, price == null ? null : new BigDecimal(price), updated, price == null ? null : "BRL");
         jdbc.update("insert into asset_position(wallet_id, asset_ticker, version, quantity, average_price) values (?, ?, 0, ?, ?)",
                 wallet, ticker, new BigDecimal(quantity), new BigDecimal(cost));
     }

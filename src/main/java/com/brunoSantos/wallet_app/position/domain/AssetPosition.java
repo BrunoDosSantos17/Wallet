@@ -5,6 +5,7 @@ import com.brunoSantos.wallet_app.position.exception.InsufficientBalanceExceptio
 import com.brunoSantos.wallet_app.position.exception.InvalidValueException;
 import com.brunoSantos.wallet_app.wallet.domain.Wallet;
 import com.brunoSantos.wallet_app.shared.financial.FinancialPrecision;
+import com.brunoSantos.wallet_app.transaction.domain.TransactionCurrency;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -41,6 +42,10 @@ public class AssetPosition {
 
     @Column(precision = FinancialPrecision.PRICE_PRECISION, scale = FinancialPrecision.AVERAGE_PRICE_SCALE)
     private BigDecimal averagePrice;
+
+    @Enumerated(EnumType.STRING)
+    @Column(length = 3)
+    private TransactionCurrency currency;
 
     // ===============================
     // Regras de domínio aqui dentro

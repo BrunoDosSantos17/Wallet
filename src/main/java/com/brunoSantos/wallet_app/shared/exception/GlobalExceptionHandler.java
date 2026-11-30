@@ -4,6 +4,7 @@ import com.brunoSantos.wallet_app.shared.dto.ErrorResponse;
 import com.brunoSantos.wallet_app.position.exception.InsufficientBalanceException;
 import com.brunoSantos.wallet_app.position.exception.InvalidValueException;
 import com.brunoSantos.wallet_app.transaction.exception.TransactionException;
+import com.brunoSantos.wallet_app.transaction.exception.ConversionRequiredException;
 import com.brunoSantos.wallet_app.wallet.exception.WalletExistsException;
 import com.brunoSantos.wallet_app.wallet.exception.WalletNotFoundException;
 import org.springframework.http.HttpStatus;
@@ -19,6 +20,14 @@ import java.sql.SQLException;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    @ExceptionHandler(ConversionRequiredException.class)
+    public ResponseEntity<java.util.Map<String, Object>> handleConversionRequired(
+            ConversionRequiredException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(java.util.Map.of(
+                "code", "CONVERSION_REQUIRED", "message", ex.getMessage(),
+                "positionVersion", ex.getPositionVersion(), "operationKey", ex.getOperationKey()));
+    }
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<ErrorResponse> handleUploadSize(MaxUploadSizeExceededException ex) {

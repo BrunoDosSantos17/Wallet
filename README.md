@@ -1,5 +1,38 @@
 # 💼 Wallet App
 
+## Operação manual com moeda — em revisão local
+
+Integração `wallet-currency-integration`, tentativa 1/3, no projeto existente
+`/ferramentas/Wallet`; aguardando QA/Validador desta integração, sem publicação.
+Origem `transaction-currency-validation` aprovada localmente (9,5/10) permanece
+preservada; essa aprovação não substitui a revisão da integração atual. Contrato:
+`/ferramentas/Wallet_SDD/architecture/INTEGRATION.md`.
+
+- `GET /transactions/options`: catálogo backend de tipos e moedas BRL/USD.
+- POST manual exige `currency`, `assetType` do catálogo, data válida e preço positivo
+  de até duas casas; quantidade admite frações. Importação mantém precisão antiga
+  e moeda desconhecida, sem default BRL.
+- USD sobre saldo BRL retorna desafio409 sem gravar. Confirmação CURRENT reconsulta
+  USD/BRL no servidor; MANUAL exige taxa positiva de até duas casas. GET
+  `/transactions/exchange-rate` é somente prévia decimal exata em string.
+- Confirmar revalida contexto/versão sob lock; falha não grava, confirmação obsoleta
+  é rejeitada. Response preserva I2 e acrescenta currency efetiva, originalCurrency,
+  originalPrice e exchangeRate. Taxa exata persistida; preço convertido segue oito
+  casas HALF_UP já existentes. Não há conversão inversa automática.
+- V6/V7 são migrations locais, NÃO aplicadas em banco real. V6 adiciona colunas
+  nullable sem inventar moeda do legado. Saldo legado de moeda
+  desconhecida exige reconciliação fora de escopo. Saldo zero/nova posição inicia
+  na moeda informada. Moeda de custo não qualifica cotação/resumo: não há promessa
+  de patrimônio multimoeda consolidado nem conversão de mercado nesta task.
+- V7 registra `asset.quoteCurrency` nullable sem backfill. Somente preço BRL
+  explícito válido do provider entra no DTO/resumo; moeda do custo não qualifica
+  cotação. Cotação rejeitada preserva último BRL comprovado/hora; mercado sem
+  proveniência fica indisponível e `avisos` informa `PatrimonioParcial`.
+- H2 comprova integração básica, não migração/constraints/locks PostgreSQL. Fixture
+  PG17 descartável e evidências desta integração:
+  `/ferramentas/docs/ai/runs/wallet-currency-integration/`. Não iniciar app no
+  datasource padrão nem aplicar migrations em banco real para testá-las.
+
 A REST API for managing investment wallets, built with Spring Boot. It allows users to create wallets, register BUY/SELL transactions on assets, and track positions with real-time price data via the [Brapi](https://brapi.dev) integration.
 
 The API documentation is available through **Scalar** and is generated from the OpenAPI specification.
@@ -188,6 +221,29 @@ date-time, without a timezone or an invented UTC offset. An empty wallet returns
 | POST | `/transactions` | Register a BUY or SELL transaction |
 
 Transaction types: `BUY`, `SELL`
+
+`POST /transactions` manual now requires currency, asset type and date, for example:
+
+```json
+{"walletId":7,"ticker":"PETR4","type":"BUY","assetType":"stock","currency":"BRL","lastPrice":null,"quantity":10,"price":38.75,"date":"30/10/2026"}
+```
+
+The response retains `nameWallet`, `nameAsset`, `quantity`, `price` and `date`
+(the **registration** date), and adds `id`, `type`, `ticker` and
+`transactionDate` (the **effective operation** date, ISO `yyyy-MM-dd`). For
+example, a historically dated operation registered on 2026-11-14 returns:
+
+```json
+{"nameWallet":"Principal","nameAsset":"Petrobras","quantity":10,"price":38.75,"date":"2026-11-14","id":42,"type":"BUY","ticker":"PETR4","transactionDate":"2026-10-30","currency":"BRL","originalCurrency":"BRL","originalPrice":38.75,"exchangeRate":null}
+```
+
+The manual request `date` remains required as `dd/MM/yyyy`; only the existing
+import path may default an omitted date to today. The request `lastPrice` does not establish a
+trusted market quote: the service uses the validated provider quote, not the
+client-supplied value, and accepts market valuation only with explicit BRL
+provenance. Do not present this field as a reliable way to update market prices
+in a client. The endpoint path and import precision remain unchanged; imports
+cannot mix unknown currency into an existing known-currency balance.
 
 ### Automatic price updates
 

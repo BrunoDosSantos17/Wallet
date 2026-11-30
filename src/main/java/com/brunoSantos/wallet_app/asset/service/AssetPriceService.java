@@ -23,9 +23,11 @@ public class AssetPriceService {
 
         if (asset.getType() == AssetType.STOCK_ABROAD) return asset;
 
-        var price = priceProvider.getPrice(ticker);
-
-        asset.updatePrice(price, LocalDateTime.now());
+        // The scalar getPrice contract discards currency; never use it for persistence.
+        var quote = priceProvider.validate(ticker);
+        if (quote == null || !Boolean.TRUE.equals(quote.isActive()) || quote.symbol() == null
+                || !asset.getTicker().equalsIgnoreCase(quote.symbol())
+                || !asset.updatePrice(quote.lastPrice(), quote.currency(), LocalDateTime.now())) return asset;
 
         return assetRepository.save(asset);
     }

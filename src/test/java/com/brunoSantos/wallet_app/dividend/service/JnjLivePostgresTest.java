@@ -58,7 +58,8 @@ class JnjLivePostgresTest {
         var date = LocalDate.parse(calendar.lastDayToBuy()).minusDays(1);
         var wallet = wallets.saveAndFlush(Wallet.builder().name("JNJ isolated " + UUID.randomUUID()).build());
         transactions.create(new CreateTransactionRequest(wallet.getId(), "JNJ", TransactionType.BUY, "stock_abroad", null,
-                BigDecimal.TEN, new BigDecimal("100"), date.format(DateTimeFormatter.ofPattern("dd/MM/uuuu"))));
+                BigDecimal.TEN, new BigDecimal("100"), date.format(DateTimeFormatter.ofPattern("dd/MM/uuuu")),
+                com.brunoSantos.wallet_app.transaction.domain.TransactionCurrency.USD, null));
         var asset = assets.findById("JNJ").orElseThrow();
         assertThat(asset.getType()).isEqualTo(AssetType.STOCK_ABROAD);
         var position = positions.findByWalletAndAsset(wallet, asset).orElseThrow();
