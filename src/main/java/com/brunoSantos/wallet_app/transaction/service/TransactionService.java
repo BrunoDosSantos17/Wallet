@@ -10,6 +10,7 @@ import com.brunoSantos.wallet_app.position.repository.AssetPositionRepository;
 import com.brunoSantos.wallet_app.transaction.domain.Transaction;
 import com.brunoSantos.wallet_app.transaction.domain.TransactionType;
 import com.brunoSantos.wallet_app.transaction.dto.CreateTransactionRequest;
+import com.brunoSantos.wallet_app.transaction.dto.TransactionResponse;
 import com.brunoSantos.wallet_app.transaction.dto.TransactionOptions;
 import com.brunoSantos.wallet_app.transaction.repository.TransactionRepository;
 import com.brunoSantos.wallet_app.transaction.exception.TransactionException;
@@ -19,6 +20,8 @@ import com.brunoSantos.wallet_app.wallet.exception.WalletNotFoundException;
 import com.brunoSantos.wallet_app.wallet.repository.WalletRepository;
 import com.brunoSantos.wallet_app.shared.financial.FinancialPrecision;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -45,6 +48,14 @@ public class TransactionService {
     private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/uuuu")
             .withResolverStyle(ResolverStyle.STRICT);
     private static final BigDecimal MAX_MANUAL_UNIT_PRICE = new BigDecimal(CreateTransactionRequest.MAX_MANUAL_UNIT_PRICE);
+
+    @Transactional(readOnly = true)
+    public Page<TransactionResponse> findHistory(Long walletId, Pageable pageable) {
+        if (!walletRepository.existsById(walletId)) {
+            throw new WalletNotFoundException();
+        }
+        return transactionRepository.findHistory(walletId, pageable).map(TransactionResponse::fromEntity);
+    }
 
     @Transactional
     public Transaction create(CreateTransactionRequest request) {
@@ -152,8 +163,8 @@ public class TransactionService {
                 .quantity(quantity)
                 .price(transactionPrice)
                 .currency(applied.currency())
-                .originalCurrency(imported ? null : request.currency())
-                .originalPrice(imported ? null : request.price())
+                .originalCurrency(request.currency())
+                .originalPrice(imported && request.currency() == null ? null : request.price())
                 .exchangeRate(applied.rate())
                 .date(LocalDate.now())
                 .dataTransaction(transactionDate)
