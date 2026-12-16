@@ -10,8 +10,9 @@ preservada; essa aprovação não substitui a revisão da integração atual. Co
 
 - `GET /transactions/options`: catálogo backend de tipos e moedas BRL/USD.
 - POST manual exige `currency`, `assetType` do catálogo, data válida e preço positivo
-  de até duas casas; quantidade admite frações. Importação mantém precisão antiga
-  e moeda desconhecida, sem default BRL.
+  de até duas casas; quantidade admite frações. Importação mantém a precisão
+  existente. O layout Movimentação reconhece BRL pelo formato da célula do preço
+  unitário. O layout legado continua com moeda desconhecida.
 - USD sobre saldo BRL retorna desafio409 sem gravar. Confirmação CURRENT reconsulta
   USD/BRL no servidor; MANUAL exige taxa positiva de até duas casas. GET
   `/transactions/exchange-rate` é somente prévia decimal exata em string.
@@ -149,7 +150,7 @@ on summary read using the current USD/BRL bid. If unavailable, the USD portion i
 zero and `avisos` contains `ConversaoMoedaIndisponivel`; BRL amounts are retained.
 For a US stock operation, send `assetType: "stock_abroad"` to `POST /transactions`;
 the ticker is checked through SmarterDividends and transaction prices are in USD.
-The import spreadsheet still uses Brapi and does not support this explicit routing.
+Spreadsheet imports use Brapi for ticker validation.
 US stock market prices are not refreshed or converted for the portfolio valuation:
 new stocks have no available BRL quote and therefore contribute zero under the
 current missing-price policy. This does not affect USD dividend conversion.
@@ -185,7 +186,8 @@ The Scalar page loads its interface from jsDelivr, so the browser needs internet
 | DELETE | `/wallet/{id}` | Delete a wallet |
 | GET | `/wallet/infoBasica/{walletId}` | Get wallet summary and asset allocation |
 | GET | `/wallet/infoBasica/{walletId}/atualizar` | Refresh prices for assets in the wallet via Brapi and return the summary |
-| POST | `/wallet/{walletId}/import?file={xlsx}` | Import transactions from an XLSX file |
+| POST | `/wallet/{walletId}/import` | Import an Excel file using multipart field `file` |
+| GET | `/wallet/{walletId}/transactions?page=0&size=20` | List wallet transactions by operation date and ID, newest first |
 | POST | `/wallet/scheduler/asset-price/{acao}` | Enable or disable automatic asset price updates (`ATIVAR` or `DESATIVAR`) |
 
 `GET /wallet/{id}` retains `id`, `name` and `assetPositions`. Each position retains
@@ -237,8 +239,8 @@ example, a historically dated operation registered on 2026-11-14 returns:
 {"nameWallet":"Principal","nameAsset":"Petrobras","quantity":10,"price":38.75,"date":"2026-11-14","id":42,"type":"BUY","ticker":"PETR4","transactionDate":"2026-10-30","currency":"BRL","originalCurrency":"BRL","originalPrice":38.75,"exchangeRate":null}
 ```
 
-The manual request `date` remains required as `dd/MM/yyyy`; only the existing
-import path may default an omitted date to today. The request `lastPrice` does not establish a
+The manual request `date` and spreadsheet operation date are required. Manual
+requests use `dd/MM/yyyy`. The request `lastPrice` does not establish a
 trusted market quote: the service uses the validated provider quote, not the
 client-supplied value, and accepts market valuation only with explicit BRL
 provenance. Do not present this field as a reliable way to update market prices
@@ -281,15 +283,32 @@ opening a workbook. XLS uses POI's streaming BIFF event preflight. A bounded
 temporary file is removed after parsing or rejection; no workbook is opened for
 an out-of-bounds structure. POI's existing ZIP safety checks remain enabled.
 
-Required columns (zero-based): 0 `Data`/`Data do Negócio`, 1 `Tipo`/`Tipo de
+Trade layout columns (zero-based): 0 `Data`/`Data do Negócio`, 1 `Tipo`/`Tipo de
 Movimentação`, 5 `Ticker`/`Código de Negociação`, 6 `Quantidade`, 7 `Preço`.
 Headers ignore case and accents. Empty files/sheets and invalid headers are
 rejected. Numeric cells and decimal text (`25.50`, `25,50`, `1.234,56`) are
 accepted; formulas anywhere in a data row reject that row **without evaluation**.
 Native Excel dates and text `dd/MM/yyyy` are accepted.
 
+The B3 `Movimentação` layout locates columns by name: `Entrada/Saída`, `Data`,
+`Movimentação`, `Produto`, `Quantidade`, and `Preço unitário`. A
+`Transferência - Liquidação` row uses the ticker from `Produto`, treats credit
+as a buy and debit as a sell, and requires the unit price cell to show a BRL
+format (`R$`). The operation total is not used as a unit price. Other events
+such as interest, splits, subscriptions, CDB and Tesouro movements appear in
+`ignoredRows` with source row numbers. Existing balance, date, currency and
+ticker validations also apply.
+
+An HTTP 200 import response reports actual outcomes. `totalRows` is the sum of
+`successCount`, `errorCount` and `ignoredCount`. For compatibility, duplicates
+are included in `errors` and `errorCount`, with `duplicateCount` identifying
+that subset. Refresh `GET /wallet/{walletId}` after import to read
+`assetPositions`. The history route returns `content` and `page` metadata,
+requires a page size from 1 to 100, and returns 404 for a missing wallet.
+
 At most two uploads are active per application instance. Groups run on four
-workers with a queue of 100; ticker order within each upload is preserved.
+workers with a queue of 100. Within each ticker, rows are applied from oldest to
+newest, with source row number breaking ties.
 Saturation before any group is accepted returns **503** with no financial work
 submitted for that upload. Rejected groups after processing starts become
 per-row errors; the request waits for accepted groups and reports actual partial

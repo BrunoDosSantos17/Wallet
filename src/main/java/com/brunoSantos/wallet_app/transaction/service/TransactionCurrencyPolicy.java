@@ -29,10 +29,13 @@ public class TransactionCurrencyPolicy {
     public AppliedPrice apply(CreateTransactionRequest request, AssetPosition position, boolean imported) {
         boolean hasBalance = position.getQuantity().signum() > 0;
         if (imported) {
-            if (hasBalance && position.getCurrency() != null) {
-                throw new TransactionException("Importação sem moeda não pode alterar posição com moeda definida. Reconcilie os dados.");
+            if (hasBalance && position.getCurrency() != request.currency()) {
+                if (request.currency() == null) {
+                    throw new TransactionException("Importação sem moeda não pode alterar posição com moeda definida. Reconcilie os dados.");
+                }
+                throw new TransactionException("Moeda da importação incompatível com a moeda da posição. Reconcilie os dados.");
             }
-            return new AppliedPrice(request.price(), null, null);
+            return new AppliedPrice(request.price(), request.currency(), null);
         }
         if (hasBalance && position.getCurrency() == null) {
             throw new TransactionException("A moeda da posição legada é desconhecida. Reconcilie a posição antes de operar.");

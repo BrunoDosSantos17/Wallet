@@ -8,14 +8,17 @@ import com.brunoSantos.wallet_app.transaction.dto.TransactionResponse;
 import com.brunoSantos.wallet_app.transaction.service.TransactionService;
 import com.brunoSantos.wallet_app.wallet.domain.Wallet;
 import com.brunoSantos.wallet_app.wallet.repository.WalletRepository;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -24,6 +27,8 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -147,6 +152,112 @@ class TransactionH2IntegrationTest {
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").exists());
         assertThat(count(wallet)).isEqualTo(1);
         assertThat(balance(wallet, ticker)).isEqualByComparingTo("2");
+    }
+
+    @Test
+    void imports_b3_movements_in_date_order_and_lists_only_the_selected_wallet() throws Exception {
+        long selected = wallet();
+        long other = walletRepository.saveAndFlush(Wallet.builder().name("Other B3 wallet").build()).getId();
+        String ticker = "ABCD11";
+        when(assetProvider.validate(ticker)).thenReturn(info(ticker));
+        var file = movementWorkbook(ticker, true);
+
+        mvc.perform(multipart("/wallet/{walletId}/import", selected).file(file))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalRows").value(3))
+                .andExpect(jsonPath("$.successCount").value(2))
+                .andExpect(jsonPath("$.errorCount").value(0))
+                .andExpect(jsonPath("$.ignoredCount").value(1))
+                .andExpect(jsonPath("$.ignoredRows[0].rowNumber").value(3));
+        assertThat(balance(selected, ticker)).isEqualByComparingTo("1");
+
+        mvc.perform(multipart("/wallet/{walletId}/import", selected).file(file))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.successCount").value(0))
+                .andExpect(jsonPath("$.duplicateCount").value(2));
+        assertThat(count(selected)).isEqualTo(2);
+        mvc.perform(multipart("/wallet/{walletId}/import", other).file(file))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.successCount").value(2));
+
+        String history = "/wallet/{walletId}/transactions";
+        mvc.perform(get(history, selected).param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page.totalElements").value(2))
+                .andExpect(jsonPath("$.page.totalPages").value(2))
+                .andExpect(jsonPath("$.content[0].ticker").value(ticker))
+                .andExpect(jsonPath("$.content[0].type").value("SELL"))
+                .andExpect(jsonPath("$.content[0].transactionDate").value("2026-11-25"))
+                .andExpect(jsonPath("$.content[0].currency").value("BRL"))
+                .andExpect(jsonPath("$.content[0].price").value(25.75));
+        mvc.perform(get(history, selected).param("size", "1").param("page", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].type").value("BUY"));
+        mvc.perform(get(history, selected).param("size", "101")).andExpect(status().isBadRequest());
+        mvc.perform(get(history, Long.MAX_VALUE)).andExpect(status().isNotFound());
+        mvc.perform(get("/wallet/{id}", selected))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.assetPositions[0].quantity").value(1))
+                .andExpect(jsonPath("$.assetPositions[0].currency").value("BRL"));
+    }
+
+    @Test
+    void rejects_unmarked_currency_and_accepts_b3_import_into_a_brl_position() throws Exception {
+        long selected = wallet();
+        String ticker = "ABCD11";
+        when(assetProvider.validate(ticker)).thenReturn(info(ticker));
+        mvc.perform(multipart("/wallet/{walletId}/import", selected).file(movementWorkbook(ticker, false)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.successCount").value(0))
+                .andExpect(jsonPath("$.errors[0].message").value("Preço unitário sem formato de moeda BRL"));
+
+        mvc.perform(post("/transactions").contentType("application/json")
+                        .content(payload(selected, ticker, "BUY", "3", "10", "01/11/2026")))
+                .andExpect(status().isOk());
+        mvc.perform(multipart("/wallet/{walletId}/import", selected).file(movementWorkbook(ticker, true)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.successCount").value(2));
+        assertThat(balance(selected, ticker)).isEqualByComparingTo("4");
+    }
+
+    private MockMultipartFile movementWorkbook(String ticker, boolean brl) throws Exception {
+        try (var workbook = new XSSFWorkbook(); var output = new ByteArrayOutputStream()) {
+            var sheet = workbook.createSheet("Movimentação");
+            var header = sheet.createRow(0);
+            String[] columns = {"Entrada/Saída", "Movimentação", "Data", "Produto",
+                    "Instituição", "Quantidade", "Preço unitário", "Valor da Operação"};
+            for (int i = 0; i < columns.length; i++) {
+                header.createCell(i).setCellValue(columns[i]);
+            }
+
+            var dateStyle = workbook.createCellStyle();
+            dateStyle.setDataFormat(workbook.createDataFormat().getFormat("dd/MM/yyyy"));
+            var priceStyle = workbook.createCellStyle();
+            priceStyle.setDataFormat(workbook.createDataFormat().getFormat(brl ? "\"R$\" #,##0.00" : "0.00"));
+            String[] directions = {"Debito", "Credito", "Crédito"};
+            String[] events = {"Transferência - Liquidação", "Juros", "Transferência - Liquidação"};
+            for (int i = 0; i < directions.length; i++) {
+                var row = sheet.createRow(i + 1);
+                row.createCell(0).setCellValue(directions[i]);
+                row.createCell(1).setCellValue(events[i]);
+                var date = row.createCell(2);
+                date.setCellValue(LocalDate.of(2026, 11, 25).minusDays(i));
+                date.setCellStyle(dateStyle);
+                row.createCell(3).setCellValue(ticker + " - AÇÃO DE TESTE");
+                row.createCell(4).setCellValue("Corretora de teste");
+                row.createCell(5).setCellValue(i == 0 ? 1 : 2);
+                var price = row.createCell(6);
+                if (i == 1) {
+                    price.setCellValue("-");
+                } else {
+                    price.setCellValue(25.75);
+                    price.setCellStyle(priceStyle);
+                }
+                row.createCell(7).setCellValue(999);
+            }
+            workbook.write(output);
+            return new MockMultipartFile("file", "movimentacao.xlsx", "application/octet-stream", output.toByteArray());
+        }
     }
 
     private void assertResponseAndRow(String body, long wallet, String ticker, String type,

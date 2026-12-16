@@ -2,6 +2,7 @@ package com.brunoSantos.wallet_app.imports.service;
 
 import com.brunoSantos.wallet_app.imports.dto.ImportErrorDetail;
 import com.brunoSantos.wallet_app.imports.dto.ImportResponse;
+import com.brunoSantos.wallet_app.transaction.domain.TransactionCurrency;
 import com.brunoSantos.wallet_app.transaction.domain.TransactionType;
 import com.brunoSantos.wallet_app.transaction.dto.CreateTransactionRequest;
 import com.brunoSantos.wallet_app.transaction.service.TransactionService;
@@ -26,11 +27,13 @@ import java.text.Normalizer;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
@@ -42,7 +45,10 @@ public class ImportService {
     private final Executor importExecutor;
     private final Semaphore uploadPermits = new Semaphore(2);
 
-    private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+    private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/uuuu")
+            .withResolverStyle(ResolverStyle.STRICT);
+    private static final Pattern LISTED_PRODUCT = Pattern.compile("^([A-Z]{4}[0-9]+)(?:\\s+-\\s+.+)?$");
+    private static final String SETTLEMENT = "transferencia - liquidacao";
     private static final int DATA_INDEX = 0;
     private static final int TYPE_INDEX = 1;
     private static final int TICKER_INDEX = 5;
@@ -61,10 +67,11 @@ public class ImportService {
     }
 
     private ImportResponse importWithinLimits(Long walletId, MultipartFile file) throws IOException {
-        var wallet = walletRepository.findById(walletId)
+        walletRepository.findById(walletId)
                 .orElseThrow(WalletNotFoundException::new);
 
         List<ImportErrorDetail> errors = new ArrayList<>();
+        List<ImportErrorDetail> ignoredRows = new ArrayList<>();
         Map<String, List<ImportRow>> rowsByTicker = new LinkedHashMap<>();
         int totalRows = 0;
 
@@ -72,7 +79,7 @@ public class ImportService {
         try (Workbook workbook = openWorkbook(path.toFile())) {
             ImportWorkbookValidator.validateWorkbook(workbook);
             Sheet sheet = workbook.getSheetAt(0);
-            validateHeader(sheet.getRow(0));
+            ImportColumns columns = resolveColumns(sheet.getRow(0));
 
             for (int rowIndex = 1; rowIndex <= sheet.getLastRowNum(); rowIndex++) {
                 Row row = sheet.getRow(rowIndex);
@@ -84,7 +91,14 @@ public class ImportService {
                 totalRows++;
 
                 try {
-                    ImportRow importRow = extractRow(rowIndex + 1, row);
+                    rejectFormulas(row);
+                    int rowNumber = rowIndex + 1;
+                    ImportRow importRow = columns.isMovement()
+                            ? extractMovement(rowNumber, row, columns, ignoredRows)
+                            : extractLegacyRow(rowNumber, row, columns);
+                    if (importRow == null) {
+                        continue;
+                    }
                     String tickerKey = importRow.ticker().trim().toUpperCase(Locale.ROOT);
                     rowsByTicker.computeIfAbsent(tickerKey, ignored -> new ArrayList<>()).add(importRow);
                 } catch (Exception e) {
@@ -111,14 +125,17 @@ public class ImportService {
         }
 
         int successCount = 0;
+        int duplicateCount = 0;
         for (CompletableFuture<GroupResult> task : tasks) {
             GroupResult result = task.join();
             successCount += result.successCount();
+            duplicateCount += result.duplicateCount();
             errors.addAll(result.errors());
         }
 
         errors.sort(Comparator.comparingInt(ImportErrorDetail::rowNumber));
-        return new ImportResponse(totalRows, successCount, errors.size(), errors);
+        return new ImportResponse(totalRows, successCount, errors.size(), errors,
+                ignoredRows.size(), duplicateCount, ignoredRows);
     }
 
     private Workbook openWorkbook(java.io.File file) {
@@ -129,20 +146,42 @@ public class ImportService {
         }
     }
 
-    private void validateHeader(Row header) {
+    private ImportColumns resolveColumns(Row header) {
         if (header == null) throw new ImportException("Cabeçalho obrigatório");
         rejectFormulas(header);
+        Map<String, Integer> columns = new HashMap<>();
+        for (Cell cell : header) {
+            columns.merge(normalizeLabel(getCellStringValue(cell)), cell.getColumnIndex(), (first, second) -> -1);
+        }
+        if (columns.containsKey("entrada/saida") || columns.containsKey("movimentacao")) {
+            return new ImportColumns(requiredColumn(columns, "entrada/saida"), requiredColumn(columns, "data"),
+                    requiredColumn(columns, "movimentacao"), requiredColumn(columns, "produto"),
+                    requiredColumn(columns, "quantidade"), requiredColumn(columns, "preco unitario"));
+        }
         validateHeaderCell(header, DATA_INDEX, Set.of("data", "data do negocio"));
         validateHeaderCell(header, TYPE_INDEX, Set.of("tipo", "tipo de movimentacao"));
         validateHeaderCell(header, TICKER_INDEX, Set.of("ticker", "codigo de negociacao"));
         validateHeaderCell(header, QUANTITY_INDEX, Set.of("quantidade"));
         validateHeaderCell(header, PRICE_INDEX, Set.of("preco"));
+        return new ImportColumns(-1, DATA_INDEX, TYPE_INDEX, TICKER_INDEX, QUANTITY_INDEX, PRICE_INDEX);
+    }
+
+    private int requiredColumn(Map<String, Integer> columns, String label) {
+        Integer column = columns.get(label);
+        if (column == null || column < 0) {
+            throw new ImportException("Cabeçalho de Movimentação ausente ou duplicado: " + label);
+        }
+        return column;
     }
 
     private void validateHeaderCell(Row row, int index, Set<String> accepted) {
-        String label = Normalizer.normalize(getCellStringValue(row.getCell(index)), Normalizer.Form.NFD)
-                .replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+        String label = normalizeLabel(getCellStringValue(row.getCell(index)));
         if (!accepted.contains(label)) throw new ImportException("Cabeçalho inválido na coluna " + (index + 1));
+    }
+
+    private String normalizeLabel(String value) {
+        return Normalizer.normalize(value, Normalizer.Form.NFD)
+                .replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
     }
 
     private void rejectFormulas(Row row) {
@@ -167,19 +206,52 @@ public class ImportService {
         return true;
     }
 
-    private ImportRow extractRow(int rowNumber, Row row) {
-        rejectFormulas(row);
-        String dateStr = getCellStringValue(row.getCell(DATA_INDEX));
-        String ticker = getCellStringValue(row.getCell(TICKER_INDEX));
-        BigDecimal quantity = getCellNumericValue(row.getCell(QUANTITY_INDEX));
-        BigDecimal price = getCellNumericValue(row.getCell(PRICE_INDEX));
-        String typeStr = getCellStringValue(row.getCell(TYPE_INDEX));
+    private ImportRow extractLegacyRow(int rowNumber, Row row, ImportColumns columns) {
+        String ticker = getCellStringValue(row.getCell(columns.product()));
+        BigDecimal quantity = getCellNumericValue(row.getCell(columns.quantity()));
+        BigDecimal price = getCellNumericValue(row.getCell(columns.price()));
+        validateNotEmpty(ticker, "Ticker não pode ser vazio");
+        LocalDate date = readDate(row.getCell(columns.date()));
+        TransactionType type = mapTransactionType(getCellStringValue(row.getCell(columns.type())));
+        return new ImportRow(rowNumber, date, ticker, quantity, price, type, null);
+    }
 
-        return new ImportRow(rowNumber, dateStr, ticker, quantity, price, typeStr);
+    private ImportRow extractMovement(int rowNumber, Row row, ImportColumns columns,
+                                      List<ImportErrorDetail> ignoredRows) {
+        String movement = getCellStringValue(row.getCell(columns.type()));
+        if (!SETTLEMENT.equals(normalizeLabel(movement))) {
+            ignoredRows.add(new ImportErrorDetail(rowNumber, "Movimentação fora do escopo: " + movement));
+            return null;
+        }
+        String product = getCellStringValue(row.getCell(columns.product()));
+        var ticker = LISTED_PRODUCT.matcher(product.toUpperCase(Locale.ROOT));
+        if (!ticker.matches()) {
+            throw new ImportException("Ticker de bolsa não identificado em Produto: " + product);
+        }
+        TransactionType type = switch (normalizeLabel(getCellStringValue(row.getCell(columns.direction())))) {
+            case "credito" -> TransactionType.BUY;
+            case "debito" -> TransactionType.SELL;
+            default -> throw new ImportException("Entrada/Saída inválida");
+        };
+        LocalDate date = readDate(row.getCell(columns.date()));
+        BigDecimal quantity = getCellNumericValue(row.getCell(columns.quantity()));
+        Cell priceCell = row.getCell(columns.price());
+        BigDecimal price = getCellNumericValue(priceCell);
+        String format = priceCell.getCellStyle().getDataFormatString();
+        if (format == null || !format.contains("R$")) {
+            throw new ImportException("Preço unitário sem formato de moeda BRL");
+        }
+        return new ImportRow(rowNumber, date, ticker.group(1), quantity, price, type, TransactionCurrency.BRL);
+    }
+
+    private LocalDate readDate(Cell cell) {
+        return parseDate(getCellStringValue(cell), cell);
     }
 
     private GroupResult importTickerRows(List<ImportRow> rows, Long walletId) {
+        rows.sort(Comparator.comparing(ImportRow::date).thenComparingInt(ImportRow::rowNumber));
         int successCount = 0;
+        int duplicateCount = 0;
         List<ImportErrorDetail> errors = new ArrayList<>();
         Map<String, AssetTickerResult> validatedTickers = new HashMap<>();
 
@@ -187,27 +259,26 @@ public class ImportService {
             try {
                 validateAndImport(row, walletId, validatedTickers);
                 successCount++;
+            } catch (DuplicateImportException e) {
+                duplicateCount++;
+                errors.add(importError(row, e));
             } catch (Exception e) {
-                errors.add(new ImportErrorDetail(row.rowNumber(), e.getMessage()));
+                errors.add(importError(row, e));
             }
         }
 
-        return new GroupResult(successCount, errors);
+        return new GroupResult(successCount, duplicateCount, errors);
+    }
+
+    private ImportErrorDetail importError(ImportRow row, Exception error) {
+        return new ImportErrorDetail(row.rowNumber(), row.ticker() + ": " + error.getMessage());
     }
 
     private void validateAndImport(ImportRow row, Long walletId, Map<String, AssetTickerResult> validatedTickers) {
-        String dateStr = row.date();
-        String ticker = row.ticker();
         BigDecimal quantity = row.quantity();
         BigDecimal price = row.price();
-        String typeStr = row.type();
-
-        validateNotEmpty(ticker, "Ticker não pode ser vazio");
         validatePositive(quantity, "Quantidade deve ser maior que zero");
         validatePositive(price, "Preço deve ser maior que zero");
-
-        LocalDate date = parseDate(dateStr, null);
-        TransactionType transactionType = mapTransactionType(typeStr);
 
         // Reject inputs that cannot produce a valid persisted identity before retrying.
         BigDecimal normalizedQuantity = FinancialPrecision.normalizeQuantity(quantity);
@@ -217,7 +288,7 @@ public class ImportService {
 
         for (int attempt = 1; attempt <= 2; attempt++) {
             try {
-                importAttempt(walletId, ticker, quantity, price, date, transactionType, validatedTickers);
+                importAttempt(walletId, row, validatedTickers);
                 return;
             } catch (DuplicateImportException ex) {
                 throw ex;
@@ -227,37 +298,44 @@ public class ImportService {
         }
     }
 
-    private void importAttempt(Long walletId, String ticker, BigDecimal quantity, BigDecimal price,
-                               LocalDate date, TransactionType transactionType,
-                               Map<String, AssetTickerResult> validatedTickers) {
-        String key = ticker.trim().toUpperCase(Locale.ROOT);
+    private void importAttempt(Long walletId, ImportRow row, Map<String, AssetTickerResult> validatedTickers) {
+        String key = row.ticker().trim().toUpperCase(Locale.ROOT);
         AssetTickerResult tickerResult = validatedTickers.get(key);
         if (tickerResult == null) {
-            tickerResult = assetProvider.validate(ticker);
-            if (tickerResult != null && key.equalsIgnoreCase(tickerResult.symbol())
-                    && Boolean.TRUE.equals(tickerResult.isActive())) {
-                validatedTickers.put(key, tickerResult);
+            tickerResult = assetProvider.validate(row.ticker());
+            if (tickerResult == null || !key.equalsIgnoreCase(tickerResult.symbol())
+                    || !Boolean.TRUE.equals(tickerResult.isActive())) {
+                throw new ImportException("Ticker não localizado ou inativo: " + key);
             }
+            validatedTickers.put(key, tickerResult);
         }
 
         CreateTransactionRequest request = new CreateTransactionRequest(
                 walletId,
-                ticker.trim().toUpperCase(Locale.ROOT),
-                transactionType,
+                key,
+                row.type(),
                 tickerResult.assetType(),
                 null,
-                quantity,
-                price,
-                date.format(DATE_FORMATTER)
+                row.quantity(),
+                row.price(),
+                row.date().format(DATE_FORMATTER),
+                row.currency(),
+                null
         );
 
         transactionService.createImported(request, tickerResult);
     }
 
-    private record ImportRow(int rowNumber, String date, String ticker, BigDecimal quantity,
-                             BigDecimal price, String type) {}
+    private record ImportColumns(int direction, int date, int type, int product, int quantity, int price) {
+        boolean isMovement() {
+            return direction >= 0;
+        }
+    }
 
-    private record GroupResult(int successCount, List<ImportErrorDetail> errors) {}
+    private record ImportRow(int rowNumber, LocalDate date, String ticker, BigDecimal quantity,
+                             BigDecimal price, TransactionType type, TransactionCurrency currency) {}
+
+    private record GroupResult(int successCount, int duplicateCount, List<ImportErrorDetail> errors) {}
 
     public TransactionType mapTransactionType(String tipo) {
         if ("Compra".equalsIgnoreCase(tipo)) {

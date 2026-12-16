@@ -41,7 +41,7 @@ public record CreateTransactionRequest(
     public static final String MAX_MANUAL_UNIT_PRICE = "1000000.00";
     public static final String UNIT_PRICE_LIMIT_MESSAGE = "Preço unitário deve ser no máximo 1.000.000,00.";
 
-    // Import contracts have no reliable currency. Never manufacture a default.
+    // The legacy spreadsheet layout has no reliable currency.
     public CreateTransactionRequest(Long walletId, String ticker, TransactionType type, String assetType,
                                     BigDecimal lastPrice, BigDecimal quantity, BigDecimal price, String date) {
         this(walletId, ticker, type, assetType, lastPrice, quantity, price, date, null, null);
