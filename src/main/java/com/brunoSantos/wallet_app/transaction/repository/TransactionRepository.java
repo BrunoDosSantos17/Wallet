@@ -5,19 +5,18 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import java.time.LocalDate;
 import java.util.Optional;
 import java.util.List;
 
-public interface TransactionRepository  extends JpaRepository<Transaction, Long> {
+public interface TransactionRepository  extends JpaRepository<Transaction, Long>, JpaSpecificationExecutor<Transaction> {
+    @Override
     @EntityGraph(attributePaths = {"wallet", "asset"})
-    @Query(value = """
-            select t from Transaction t where t.wallet.id = :walletId
-            order by t.dataTransaction desc nulls last, t.id desc
-            """, countQuery = "select count(t) from Transaction t where t.wallet.id = :walletId")
-    Page<Transaction> findHistory(@Param("walletId") Long walletId, Pageable pageable);
+    Page<Transaction> findAll(Specification<Transaction> specification, Pageable pageable);
 
     Optional<Transaction> findByWalletIdAndImportIdentity(Long walletId, String importIdentity);
 
