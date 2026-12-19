@@ -19,9 +19,12 @@ import com.brunoSantos.wallet_app.wallet.domain.Wallet;
 import com.brunoSantos.wallet_app.wallet.exception.WalletNotFoundException;
 import com.brunoSantos.wallet_app.wallet.repository.WalletRepository;
 import com.brunoSantos.wallet_app.shared.financial.FinancialPrecision;
+import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -31,6 +34,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
+import java.util.ArrayList;
 import java.util.Locale;
 
 @Service
@@ -50,11 +54,66 @@ public class TransactionService {
     private static final BigDecimal MAX_MANUAL_UNIT_PRICE = new BigDecimal(CreateTransactionRequest.MAX_MANUAL_UNIT_PRICE);
 
     @Transactional(readOnly = true)
-    public Page<TransactionResponse> findHistory(Long walletId, Pageable pageable) {
+    public Page<TransactionResponse> findHistory(Long walletId, int page, int size, String ticker,
+                                                 String type, String from, String to) {
+        if (page < 0 || size < 1 || size > 100 || (long) page * size > Integer.MAX_VALUE) {
+            throw new TransactionException("Página inválida ou tamanho fora do intervalo de 1 a 100");
+        }
+        String normalizedTicker = ticker == null ? null : ticker.trim().toUpperCase(Locale.ROOT);
+        if (normalizedTicker != null && normalizedTicker.isEmpty()) {
+            throw new TransactionException("Ticker inválido");
+        }
+        TransactionType transactionType = parseHistoryType(type);
+        LocalDate fromDate = parseHistoryDate(from);
+        LocalDate toDate = parseHistoryDate(to);
+        if (fromDate != null && toDate != null && fromDate.isAfter(toDate)) {
+            throw new TransactionException("Intervalo de datas invertido");
+        }
         if (!walletRepository.existsById(walletId)) {
             throw new WalletNotFoundException();
         }
-        return transactionRepository.findHistory(walletId, pageable).map(TransactionResponse::fromEntity);
+        var ordering = Sort.by(Sort.Order.desc("dataTransaction").nullsLast(), Sort.Order.desc("id"));
+        var pageable = PageRequest.of(page, size, ordering);
+        Specification<Transaction> filters = (root, query, builder) -> {
+            var conditions = new ArrayList<Predicate>();
+            conditions.add(builder.equal(root.get("wallet").get("id"), walletId));
+            if (normalizedTicker != null) {
+                conditions.add(builder.equal(root.get("asset").get("ticker"), normalizedTicker));
+            }
+            if (transactionType != null) {
+                conditions.add(builder.equal(root.get("type"), transactionType));
+            }
+            if (fromDate != null) {
+                conditions.add(builder.greaterThanOrEqualTo(root.get("dataTransaction"), fromDate));
+            }
+            if (toDate != null) {
+                conditions.add(builder.lessThanOrEqualTo(root.get("dataTransaction"), toDate));
+            }
+            return builder.and(conditions.toArray(Predicate[]::new));
+        };
+        return transactionRepository.findAll(filters, pageable).map(TransactionResponse::fromEntity);
+    }
+
+    private TransactionType parseHistoryType(String value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return TransactionType.valueOf(value);
+        } catch (IllegalArgumentException ex) {
+            throw new TransactionException("Tipo inválido: use BUY ou SELL");
+        }
+    }
+
+    private LocalDate parseHistoryDate(String value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return LocalDate.parse(value);
+        } catch (DateTimeParseException ex) {
+            throw new TransactionException("Data inválida: use yyyy-MM-dd");
+        }
     }
 
     @Transactional
