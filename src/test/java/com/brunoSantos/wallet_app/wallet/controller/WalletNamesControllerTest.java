@@ -3,6 +3,7 @@ package com.brunoSantos.wallet_app.wallet.controller;
 import com.brunoSantos.wallet_app.wallet.domain.Wallet;
 import com.brunoSantos.wallet_app.wallet.dto.WalletBasicInfoResponse;
 import java.math.BigDecimal;
+import com.brunoSantos.wallet_app.wallet.refresh.WalletPriceRefreshService;
 import com.brunoSantos.wallet_app.wallet.service.WalletService;
 import com.brunoSantos.wallet_app.asset.service.AssetPriceScheduler;
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,7 @@ class WalletNamesControllerTest {
 
     @Autowired private MockMvc mockMvc;
     @MockitoBean private WalletService walletService;
+    @MockitoBean private WalletPriceRefreshService priceRefreshService;
     @MockitoBean private AssetPriceScheduler assetPriceScheduler;
 
     @Test
