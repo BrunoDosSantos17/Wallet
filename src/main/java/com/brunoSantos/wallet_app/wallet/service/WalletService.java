@@ -8,7 +8,6 @@ import com.brunoSantos.wallet_app.wallet.exception.WalletNotFoundException;
 import com.brunoSantos.wallet_app.wallet.repository.WalletRepository;
 import com.brunoSantos.wallet_app.position.domain.AssetPosition;
 import com.brunoSantos.wallet_app.position.repository.AssetPositionRepository;
-import com.brunoSantos.wallet_app.asset.service.AssetPriceService;
 import com.brunoSantos.wallet_app.dividend.repository.DividendoRecebidoRepository;
 import com.brunoSantos.wallet_app.integration.awesomeapi.client.AwesomeApiClient;
 import lombok.RequiredArgsConstructor;
@@ -19,11 +18,10 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.LinkedHashSet;
-import java.util.Set;
 import java.util.stream.Collectors;
 import java.time.YearMonth;
 import java.time.ZoneId;
@@ -34,7 +32,6 @@ public class WalletService {
 
     private final WalletRepository walletRepository;
     private final AssetPositionRepository assetPositionRepository;
-    private final AssetPriceService assetPriceService;
     private final DividendoRecebidoRepository dividendRepository;
     private final AwesomeApiClient awesomeApiClient;
 
@@ -59,12 +56,15 @@ public class WalletService {
         return walletRepository.findAll();
     }
 
-    public WalletBasicInfoResponse infoBasica(Long walletId) {
-        Wallet wallet = findById(walletId);
-        List<AssetPosition> positions = assetPositionRepository.findAllByWallet(wallet).stream()
+    public List<AssetPosition> positivePositions(Long walletId) {
+        return assetPositionRepository.findAllByWallet(findById(walletId)).stream()
                 .filter(position -> position.getQuantity() != null
                         && position.getQuantity().compareTo(BigDecimal.ZERO) > 0)
                 .toList();
+    }
+
+    public WalletBasicInfoResponse infoBasica(Long walletId) {
+        List<AssetPosition> positions = positivePositions(walletId);
 
         BigDecimal totalPatrimony = positions.stream()
                 .map(this::marketValue)
@@ -86,7 +86,7 @@ public class WalletService {
         BigDecimal usd = dividendRepository.sumByWalletAndPeriodAndCurrency(walletId,
                 month.atDay(1), month.plusMonths(1).atDay(1), "USD");
         BigDecimal totalIncome = income == null ? BigDecimal.ZERO : income;
-        List<String> warnings = new java.util.ArrayList<>();
+        List<String> warnings = new ArrayList<>();
         if (positions.stream().anyMatch(position -> position.getAsset().marketPriceInBrl() == null)) {
             warnings.add("PatrimonioParcial");
         }
@@ -108,20 +108,6 @@ public class WalletService {
                 distribution,
                 warnings
         );
-    }
-
-    public WalletBasicInfoResponse atualizarInfoBasica(Long walletId) {
-        Wallet wallet = findById(walletId);
-        Set<String> tickers = new LinkedHashSet<>();
-
-        assetPositionRepository.findAllByWallet(wallet).stream()
-                .filter(position -> position.getQuantity() != null
-                        && position.getQuantity().compareTo(BigDecimal.ZERO) > 0)
-                .map(position -> position.getAsset().getTicker())
-                .forEach(tickers::add);
-
-        tickers.forEach(assetPriceService::updatePrice);
-        return infoBasica(walletId);
     }
 
     private WalletBasicInfoResponse.AssetDistribution toDistribution(

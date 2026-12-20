@@ -6,6 +6,7 @@ import com.brunoSantos.wallet_app.asset.service.AssetPriceScheduler;
 import com.brunoSantos.wallet_app.position.domain.AssetPosition;
 import com.brunoSantos.wallet_app.wallet.domain.Wallet;
 import com.brunoSantos.wallet_app.wallet.exception.WalletNotFoundException;
+import com.brunoSantos.wallet_app.wallet.refresh.WalletPriceRefreshService;
 import com.brunoSantos.wallet_app.wallet.service.WalletService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,6 +28,7 @@ class WalletControllerTest {
 
     @Autowired private MockMvc mockMvc;
     @MockitoBean private WalletService walletService;
+    @MockitoBean private WalletPriceRefreshService priceRefreshService;
     @MockitoBean private AssetPriceScheduler assetPriceScheduler;
 
     @Test

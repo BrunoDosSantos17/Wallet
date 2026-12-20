@@ -14,8 +14,11 @@ import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.ScheduledFuture;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -34,6 +37,32 @@ class AssetPriceSchedulerTest {
 
     @InjectMocks
     private AssetPriceScheduler assetPriceScheduler;
+
+    @Test
+    void repeated_commands_do_not_duplicate_tasks_and_new_instance_starts_enabled() {
+        var first = mock(ScheduledFuture.class);
+        var next = mock(ScheduledFuture.class);
+        doReturn(first, next).when(taskScheduler)
+                .scheduleWithFixedDelay(any(Runnable.class), any(Instant.class), any(Duration.class));
+        when(first.cancel(false)).thenReturn(true);
+
+        assetPriceScheduler.start();
+        assetPriceScheduler.start();
+        assertThat(assetPriceScheduler.isEnabled()).isTrue();
+        verify(taskScheduler).scheduleWithFixedDelay(any(Runnable.class), any(Instant.class), any(Duration.class));
+        assertThat(assetPriceScheduler.disable()).isTrue();
+        assertThat(assetPriceScheduler.disable()).isFalse();
+        assertThat(assetPriceScheduler.isEnabled()).isFalse();
+        verify(first).cancel(false);
+
+        var restarted = new AssetPriceScheduler(assetRepository, assetPriceService, taskScheduler);
+        restarted.start();
+        assertThat(restarted.isEnabled()).isTrue();
+        assertThat(assetPriceScheduler.isEnabled()).isFalse();
+        restarted.stop();
+        verify(next).cancel(false);
+        assertThat(restarted.isEnabled()).isFalse();
+    }
 
     @Test
     void should_update_price_for_every_registered_asset() {
