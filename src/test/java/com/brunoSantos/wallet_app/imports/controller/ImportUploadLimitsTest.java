@@ -5,6 +5,7 @@ import com.brunoSantos.wallet_app.asset.provider.AssetTickerResult;
 import com.brunoSantos.wallet_app.imports.configuration.ImportExecutorConfiguration;
 import com.brunoSantos.wallet_app.imports.service.ImportService;
 import com.brunoSantos.wallet_app.shared.exception.GlobalExceptionHandler;
+import com.brunoSantos.wallet_app.shared.testing.LogCapture;
 import com.brunoSantos.wallet_app.transaction.service.TransactionService;
 import com.brunoSantos.wallet_app.wallet.domain.Wallet;
 import com.brunoSantos.wallet_app.wallet.repository.WalletRepository;
@@ -21,6 +22,9 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.client.HttpServerErrorException;
 
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
@@ -115,10 +119,32 @@ class ImportUploadLimitsTest {
     }
 
     @Test
+    void partial_import_does_not_echo_provider_details_in_http_or_logs() throws Exception {
+        var failure = HttpServerErrorException.create(HttpStatus.GATEWAY_TIMEOUT,
+                "https://provider.invalid?token=T5_SYNTHETIC_TOKEN", HttpHeaders.EMPTY,
+                "T5_SYNTHETIC_RESPONSE".getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
+        when(provider.validate("PETR4")).thenThrow(failure);
+        try (var logs = new LogCapture(ImportService.class)) {
+            var response = upload(workbook(), null);
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(response.body()).contains("\"errorCount\":2", "\"rowNumber\":2", "consulta ao provedor", "Quantidade")
+                    .doesNotContain("https", "T5_SYNTHETIC", "token", "HttpServerErrorException");
+            var events = logs.messagesWithoutThrowables();
+            assertThat(events).hasSize(2);
+            assertThat(events.getFirst()).matches("import_ticker_failed importId=[0-9a-f-]{36} firstRow=2 category=TIMEOUT failedRows=1");
+            String id = events.getFirst().split(" ")[1];
+            assertThat(events.getLast()).isEqualTo("import_completed " + id
+                    + " totalRows=2 successCount=0 errorCount=2 ignoredCount=0 duplicateCount=0 executorRejectedRows=0");
+        }
+        verify(provider, times(2)).validate("PETR4");
+        verifyNoInteractions(transactions);
+    }
+
+    @Test
     void rejects_oversized_file_in_servlet_before_service() throws Exception {
         var response = upload(new byte[10 * 1024 * 1024 + 1], null);
         assertThat(response.statusCode()).isEqualTo(413);
-        assertThat(response.body()).contains("10 MiB");
+        assertThat(response.body()).contains("10 MiB", "\"status\":413", "\"field\":\"file\"", "\"code\":\"UPLOAD_TOO_LARGE\"");
         verifyNoInteractions(wallets, provider, transactions);
     }
 
@@ -131,9 +157,13 @@ class ImportUploadLimitsTest {
 
     @Test
     void invalid_content_is_bad_request_without_financial_operations() throws Exception {
-        var response = upload("not an Excel file".getBytes(StandardCharsets.UTF_8), null);
-        assertThat(response.statusCode()).isEqualTo(400);
-        assertThat(response.body()).contains("Conteúdo incompatível");
+        try (var logs = new LogCapture(ImportService.class)) {
+            var response = upload("T5_SYNTHETIC_FILE_CONTENT".getBytes(StandardCharsets.UTF_8), null);
+            assertThat(response.statusCode()).isEqualTo(400);
+            assertThat(response.body()).contains("Conteúdo incompatível", "\"field\":\"file\"", "\"code\":\"INVALID_FILE\"");
+            assertThat(logs.messagesWithoutThrowables()).singleElement()
+                    .satisfies(event -> assertThat(event).matches("import_rejected importId=[0-9a-f-]{36} category=INVALID_FILE"));
+        }
         verifyNoInteractions(provider, transactions);
     }
 
@@ -147,7 +177,7 @@ class ImportUploadLimitsTest {
             return new AssetTickerResult("PETR4", "PETR4", false, "PETR4", "PETR4", "stock", "stock", "B3", "BRL", null, null, true, null);
         });
         var bytes = workbook();
-        try (var callers = Executors.newFixedThreadPool(2)) {
+        try (var logs = new LogCapture(ImportService.class); var callers = Executors.newFixedThreadPool(2)) {
             var first = callers.submit(() -> upload(bytes, null));
             var second = callers.submit(() -> upload(bytes, null));
             try {
@@ -158,6 +188,12 @@ class ImportUploadLimitsTest {
             } finally { release.countDown(); }
             assertThat(first.get(10, TimeUnit.SECONDS).statusCode()).isEqualTo(200);
             assertThat(second.get(10, TimeUnit.SECONDS).statusCode()).isEqualTo(200);
+            var events = logs.messagesWithoutThrowables();
+            assertThat(events).hasSize(3);
+            assertThat(events.getFirst()).matches("import_rejected importId=[0-9a-f-]{36} category=UPLOAD_SATURATED");
+            assertThat(events.subList(1, 3)).allSatisfy(event -> assertThat(event).matches(
+                    "import_completed importId=[0-9a-f-]{36} totalRows=2 successCount=1 errorCount=1 ignoredCount=0 duplicateCount=0 executorRejectedRows=0"));
+            assertThat(events.stream().map(event -> event.split(" ")[1])).doesNotHaveDuplicates();
         }
         verify(transactions, times(2)).createImported(any(), any());
     }

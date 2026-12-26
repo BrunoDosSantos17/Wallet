@@ -2,13 +2,18 @@ package com.brunoSantos.wallet_app.asset.service;
 
 import com.brunoSantos.wallet_app.asset.domain.Asset;
 import com.brunoSantos.wallet_app.asset.repository.AssetRepository;
+import com.brunoSantos.wallet_app.shared.testing.LogCapture;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.scheduling.TaskScheduler;
+import org.springframework.web.client.RestClient;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -86,10 +91,54 @@ class AssetPriceSchedulerTest {
         doThrow(new IllegalStateException("Brapi indisponível"))
                 .when(assetPriceService).updatePrice("PETR4");
 
-        assetPriceScheduler.updateAssetPrices();
+        try (var logs = new LogCapture(AssetPriceScheduler.class)) {
+            assetPriceScheduler.updateAssetPrices();
+            assertThat(logs.messagesWithoutThrowables()).containsExactly(
+                    "asset_price_scheduler_update_failed assetIndex=1 ticker=PETR4 category=INTERNAL_ERROR");
+        }
 
         verify(assetPriceService).updatePrice("PETR4");
         verify(assetPriceService).updatePrice("VALE3");
+    }
+
+    @Test
+    void classifies_local_http_failure_without_logging_url_token_body_or_unsafe_ticker() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/quote", exchange -> {
+            try (exchange) {
+                var body = "T5_SYNTHETIC_RESPONSE".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(503, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try (var logs = new LogCapture(AssetPriceScheduler.class)) {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/quote?token=T5_SYNTHETIC_TOKEN";
+            String unsafeTicker = "T5_SYNTHETIC_CELL\nforged-log";
+            when(assetRepository.findAll()).thenReturn(List.of(
+                    Asset.builder().ticker(unsafeTicker).build(), Asset.builder().ticker("VALE3").build()));
+            when(assetPriceService.updatePrice(unsafeTicker)).thenAnswer(call ->
+                    RestClient.create().get().uri(url).retrieve().body(Asset.class));
+
+            assetPriceScheduler.updateAssetPrices();
+
+            assertThat(logs.messagesWithoutThrowables()).containsExactly(
+                    "asset_price_scheduler_update_failed assetIndex=1 ticker=OMITIDO category=UNAVAILABLE");
+            verify(assetPriceService).updatePrice("VALE3");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void repository_failure_does_not_escape_to_scheduler_logging() {
+        when(assetRepository.findAll()).thenThrow(new IllegalStateException("T5_SYNTHETIC_SQL"));
+
+        try (var logs = new LogCapture(AssetPriceScheduler.class)) {
+            assetPriceScheduler.updateAssetPrices();
+            assertThat(logs.messagesWithoutThrowables())
+                    .containsExactly("asset_price_scheduler_load_failed category=INTERNAL_ERROR");
+        }
     }
 
     @Test

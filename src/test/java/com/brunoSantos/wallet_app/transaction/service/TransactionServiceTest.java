@@ -302,11 +302,10 @@ class TransactionServiceTest {
     void should_reject_impossible_calendar_date_before_persisting_transaction() {
         var request = new CreateTransactionRequest(1L, "PETR4", TransactionType.BUY, "stock", null,
                 BigDecimal.ONE, BigDecimal.TEN, "31/02/2024");
-        when(walletRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(wallet));
-
         assertThatThrownBy(() -> transactionService.create(manual(request)))
                 .isInstanceOf(com.brunoSantos.wallet_app.transaction.exception.TransactionException.class)
                 .hasMessageContaining("Data inválida");
+        verifyNoInteractions(assetProvider, walletRepository);
         verify(transactionRepository, never()).save(any(Transaction.class));
     }
 

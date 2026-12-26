@@ -6,6 +6,7 @@ import com.brunoSantos.wallet_app.asset.service.AssetPriceScheduler;
 import com.brunoSantos.wallet_app.position.domain.AssetPosition;
 import com.brunoSantos.wallet_app.wallet.domain.Wallet;
 import com.brunoSantos.wallet_app.wallet.exception.WalletNotFoundException;
+import com.brunoSantos.wallet_app.wallet.exception.WalletExistsException;
 import com.brunoSantos.wallet_app.wallet.refresh.WalletPriceRefreshService;
 import com.brunoSantos.wallet_app.wallet.service.WalletService;
 import org.junit.jupiter.api.Test;
@@ -18,8 +19,10 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.when;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -66,9 +69,13 @@ class WalletControllerTest {
                 .build());
 
         mockMvc.perform(get("/wallet/2")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.assetPositions[0].currentPrice").value(org.hamcrest.Matchers.nullValue()))
-                .andExpect(jsonPath("$.assetPositions[0].marketValue").value(org.hamcrest.Matchers.nullValue()))
-                .andExpect(jsonPath("$.assetPositions[0].lastPriceUpdate").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.assetPositions[0].assetName").value(nullValue()))
+                .andExpect(jsonPath("$.assetPositions[0].assetType").value(nullValue()))
+                .andExpect(jsonPath("$.assetPositions[0].currency").value(nullValue()))
+                .andExpect(jsonPath("$.assetPositions[0].quoteCurrency").value(nullValue()))
+                .andExpect(jsonPath("$.assetPositions[0].currentPrice").value(nullValue()))
+                .andExpect(jsonPath("$.assetPositions[0].marketValue").value(nullValue()))
+                .andExpect(jsonPath("$.assetPositions[0].lastPriceUpdate").value(nullValue()))
                 .andExpect(jsonPath("$.assetPositions[1].marketValue").isNumber())
                 .andExpect(jsonPath("$.assetPositions[1].marketValue").value(0.00));
     }
@@ -89,11 +96,46 @@ class WalletControllerTest {
     }
 
     @Test
-    void other_wallet_endpoints_keep_existing_bad_request_mapping() throws Exception {
+    void missing_summary_is_also_not_found() throws Exception {
         when(walletService.infoBasica(99L)).thenThrow(new WalletNotFoundException());
 
-        mockMvc.perform(get("/wallet/infoBasica/99")).andExpect(status().isBadRequest())
+        mockMvc.perform(get("/wallet/infoBasica/99")).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.code").value("WALLET_NOT_FOUND"))
+                .andExpect(jsonPath("$.errors").isEmpty())
                 .andExpect(jsonPath("$.message").value("Carteira não encontrada"));
+    }
+
+    @Test
+    void create_points_to_wallet_and_duplicate_is_conflict() throws Exception {
+        when(walletService.createWallet("Principal")).thenReturn(Wallet.builder().id(1L).name("Principal").build())
+                .thenThrow(new WalletExistsException());
+        String body = "{\"name\":\"Principal\"}";
+        mockMvc.perform(post("/wallet").contentType("application/json").content(body))
+                .andExpect(status().isCreated()).andExpect(header().string("Location", "/wallet/1"))
+                .andExpect(jsonPath("$.id").value(1));
+        mockMvc.perform(post("/wallet").contentType("application/json").content(body))
+                .andExpect(status().isConflict()).andExpect(header().doesNotExist("Location"))
+                .andExpect(jsonPath("$.code").value("WALLET_EXISTS"))
+                .andExpect(jsonPath("$.errors[0].field").value("name"));
+    }
+
+    @Test
+    void invalid_names_identifiers_and_scheduler_action_never_reach_services() throws Exception {
+        for (String name : List.of("  ", "x".repeat(256))) {
+            mockMvc.perform(post("/wallet").contentType("application/json").content("{\"name\":\"" + name + "\"}"))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errors[0].field").value("name"));
+        }
+        mockMvc.perform(put("/wallet").contentType("application/json").content("{\"id\":0}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[*].field", org.hamcrest.Matchers.containsInAnyOrder("name", "id")));
+        for (String id : List.of("abc", "0", "-1")) {
+            mockMvc.perform(get("/wallet/" + id)).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errors[0].field").value("id"));
+        }
+        mockMvc.perform(post("/wallet/scheduler/asset-price/OFF")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("acao"));
+        org.mockito.Mockito.verifyNoInteractions(walletService, assetPriceScheduler);
     }
 
     private Wallet wallet(AssetPosition position) {

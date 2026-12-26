@@ -94,7 +94,7 @@ class UnitPriceLimitPostgresTest {
                 when(provider.validate(f.ticker())).thenReturn(info(f.ticker()));
                 try {
                     for (String type : new String[]{"BUY", "SELL"}) {
-                        var saved = postBody(body(f, currency, type, price, ""), 200);
+                        var saved = postBody(body(f, currency, type, price, ""), 201);
                         assertThat(saved.get("currency").asText()).isEqualTo(currency);
                         assertThat(saved.get("originalCurrency").asText()).isEqualTo(currency);
                         assertThat(saved.get("originalPrice").decimalValue()).isEqualByComparingTo(price);
@@ -123,7 +123,7 @@ class UnitPriceLimitPostgresTest {
             }
             verifyNoInteractions(provider, quotes);
             when(provider.validate(f.ticker())).thenReturn(info(f.ticker()));
-            postBody(body(f, "BRL", "BUY", "1000000.00", ""), 200);
+            postBody(body(f, "BRL", "BUY", "1000000.00", ""), 201);
             clearInvocations(provider);
             postBody(body(f, "BRL", "SELL", "1000000.01", ""), 400);
             assertThat(jdbc.queryForObject("select count(*) from \"transaction\" where wallet_id=?", Integer.class, f.wallet())).isEqualTo(1);
@@ -140,13 +140,13 @@ class UnitPriceLimitPostgresTest {
             if (mode.equals("CURRENT")) when(quotes.getRawQuote("USD-BRL")).thenReturn(Map.of("USDBRL",
                     new RawCurrencyQuote("USD", "BRL", new BigDecimal("5.12"))));
             try {
-                postBody(body(f, "BRL", "BUY", "1.00", ""), 200);
+                postBody(body(f, "BRL", "BUY", "1.00", ""), 201);
                 var challenge = postBody(body(f, "USD", "BUY", "1000000.00", ""), 409);
                 String conversion = ",\"conversion\":{\"mode\":\"" + mode + "\",\"positionVersion\":" + challenge.get("positionVersion")
                         + ",\"operationKey\":\"" + challenge.get("operationKey").asText() + "\"" + (mode.equals("MANUAL") ? ",\"rate\":5.12" : "") + "}";
                 postBody(body(f, "USD", "BUY", "1000000.01", conversion), 400);
                 assertThat(jdbc.queryForObject("select count(*) from \"transaction\" where wallet_id=?", Integer.class, f.wallet())).isEqualTo(1);
-                var saved = postBody(body(f, "USD", "BUY", "1000000.00", conversion), 200);
+                var saved = postBody(body(f, "USD", "BUY", "1000000.00", conversion), 201);
                 assertThat(saved.get("price").decimalValue()).isEqualByComparingTo("5120000");
                 assertThat(saved.get("originalPrice").decimalValue()).isEqualByComparingTo("1000000");
                 assertThat(saved.get("originalCurrency").asText()).isEqualTo("USD");

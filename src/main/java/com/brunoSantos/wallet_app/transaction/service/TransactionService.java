@@ -14,6 +14,8 @@ import com.brunoSantos.wallet_app.transaction.dto.TransactionResponse;
 import com.brunoSantos.wallet_app.transaction.dto.TransactionOptions;
 import com.brunoSantos.wallet_app.transaction.repository.TransactionRepository;
 import com.brunoSantos.wallet_app.transaction.exception.TransactionException;
+import com.brunoSantos.wallet_app.transaction.exception.TransactionConflictException;
+import com.brunoSantos.wallet_app.shared.exception.TicketNotFoundException;
 import com.brunoSantos.wallet_app.transaction.exception.DuplicateImportException;
 import com.brunoSantos.wallet_app.wallet.domain.Wallet;
 import com.brunoSantos.wallet_app.wallet.exception.WalletNotFoundException;
@@ -57,17 +59,18 @@ public class TransactionService {
     public Page<TransactionResponse> findHistory(Long walletId, int page, int size, String ticker,
                                                  String type, String from, String to) {
         if (page < 0 || size < 1 || size > 100 || (long) page * size > Integer.MAX_VALUE) {
-            throw new TransactionException("Página inválida ou tamanho fora do intervalo de 1 a 100");
+            throw new TransactionException(size < 1 || size > 100 ? "size" : "page",
+                    "Página inválida ou tamanho fora do intervalo de 1 a 100");
         }
         String normalizedTicker = ticker == null ? null : ticker.trim().toUpperCase(Locale.ROOT);
         if (normalizedTicker != null && normalizedTicker.isEmpty()) {
-            throw new TransactionException("Ticker inválido");
+            throw new TransactionException("ticker", "Ticker inválido");
         }
         TransactionType transactionType = parseHistoryType(type);
-        LocalDate fromDate = parseHistoryDate(from);
-        LocalDate toDate = parseHistoryDate(to);
+        LocalDate fromDate = parseHistoryDate("from", from);
+        LocalDate toDate = parseHistoryDate("to", to);
         if (fromDate != null && toDate != null && fromDate.isAfter(toDate)) {
-            throw new TransactionException("Intervalo de datas invertido");
+            throw new TransactionException("to", "Intervalo de datas invertido");
         }
         if (!walletRepository.existsById(walletId)) {
             throw new WalletNotFoundException();
@@ -101,71 +104,77 @@ public class TransactionService {
         try {
             return TransactionType.valueOf(value);
         } catch (IllegalArgumentException ex) {
-            throw new TransactionException("Tipo inválido: use BUY ou SELL");
+            throw new TransactionException("type", "Tipo inválido: use BUY ou SELL");
         }
     }
 
-    private LocalDate parseHistoryDate(String value) {
+    private LocalDate parseHistoryDate(String field, String value) {
         if (value == null) {
             return null;
         }
         try {
-            return LocalDate.parse(value);
+            var date = LocalDate.parse(value);
+            if (date.getYear() < 1 || date.getYear() > 9999) throw new DateTimeParseException("Ano inválido", value, 0);
+            return date;
         } catch (DateTimeParseException ex) {
-            throw new TransactionException("Data inválida: use yyyy-MM-dd");
+            throw new TransactionException(field, "Data inválida: use yyyy-MM-dd");
         }
     }
 
     @Transactional
     public Transaction create(CreateTransactionRequest request) {
         validateRequest(request);
-        validateManualRequest(request);
+        LocalDate date = validateManualRequest(request);
         String ticker = request.ticker().trim().toUpperCase(Locale.ROOT);
         var provider = "stock_abroad".equalsIgnoreCase(request.assetType()) ? smarterAssetProvider : assetProvider;
-        return createValidated(request, ticker, provider.validate(ticker), false);
+        return createValidated(request, ticker, provider.validate(ticker), false, date);
     }
 
     @Transactional
     public Transaction create(CreateTransactionRequest request,
                               com.brunoSantos.wallet_app.asset.provider.AssetTickerResult tickerInfo) {
         validateRequest(request);
-        validateManualRequest(request);
+        LocalDate date = validateManualRequest(request);
         String ticker = request.ticker().trim().toUpperCase(Locale.ROOT);
-        return createValidated(request, ticker, tickerInfo, false);
+        return createValidated(request, ticker, tickerInfo, false, date);
     }
 
     @Transactional
     public Transaction createImported(CreateTransactionRequest request,
                                       com.brunoSantos.wallet_app.asset.provider.AssetTickerResult tickerInfo) {
         validateRequest(request);
-        return createValidated(request, request.ticker().trim().toUpperCase(Locale.ROOT), tickerInfo, true);
+        return createValidated(request, request.ticker().trim().toUpperCase(Locale.ROOT), tickerInfo, true, parseDate(request.date()));
     }
 
     private Transaction createValidated(CreateTransactionRequest request, String ticker,
                                         com.brunoSantos.wallet_app.asset.provider.AssetTickerResult tickerInfo,
-                                        boolean imported) {
+                                        boolean imported, LocalDate transactionDate) {
         if (tickerInfo == null || tickerInfo.symbol() == null
                 || !tickerInfo.symbol().trim().equalsIgnoreCase(ticker)
                 || !Boolean.TRUE.equals(tickerInfo.isActive())) {
-            throw new TransactionException("Ticker não localizado ou inativo: " + ticker);
+            throw new TicketNotFoundException(404, "Ticker não localizado ou inativo");
         }
         if (!imported && mapAssetType(tickerInfo.assetType()) != mapAssetType(request.assetType())) {
-            throw new TransactionException("O tipo de ativo selecionado não corresponde ao ticker validado.");
+            throw new TransactionException("assetType", "O tipo de ativo selecionado não corresponde ao ticker validado.");
         }
         BigDecimal quantity;
-        BigDecimal transactionPrice;
         try {
             quantity = FinancialPrecision.normalizeQuantity(request.quantity());
+        } catch (IllegalArgumentException ex) {
+            throw new TransactionException("quantity", ex.getMessage());
+        }
+        BigDecimal transactionPrice;
+        try {
             transactionPrice = FinancialPrecision.normalizePrice(request.price());
         } catch (IllegalArgumentException ex) {
-            throw new TransactionException(ex.getMessage());
+            throw new TransactionException("price", ex.getMessage());
         }
         if (quantity.signum() <= 0 || transactionPrice.signum() <= 0) {
-            throw new TransactionException("Quantidade e preço devem permanecer maiores que zero após o arredondamento");
+            throw new TransactionException(quantity.signum() <= 0 ? "quantity" : "price",
+                    "Quantidade e preço devem permanecer maiores que zero após o arredondamento");
         }
         var wallet = walletRepository.findByIdForUpdate(request.walletId())
                 .orElseThrow(WalletNotFoundException::new);
-        LocalDate transactionDate = parseDate(request.date());
         String importIdentity = imported ? ImportIdentity.of(wallet.getId(), ticker, request.type(),
                 transactionDate, quantity, transactionPrice) : null;
         if (imported) {
@@ -185,7 +194,7 @@ public class TransactionService {
         }
         LocalDate latestDate = transactionRepository.findLatestDate(wallet.getId(), ticker);
         if (latestDate != null && transactionDate.isBefore(latestDate)) {
-            throw new TransactionException("Operação retroativa não permitida; última data: " + latestDate);
+            throw new TransactionConflictException("date", "Operação retroativa não permitida; última data: " + latestDate);
         }
 
         var asset = assetRepository.findByTicker(ticker)
@@ -196,7 +205,7 @@ public class TransactionService {
                         .build()));
 
         if (asset.getType() != null && mapAssetType(tickerInfo.assetType()) != null && asset.getType() != mapAssetType(tickerInfo.assetType()))
-            throw new TransactionException("Ticker já cadastrado com outro tipo de ativo");
+            throw new TransactionConflictException("assetType", "Ticker já cadastrado com outro tipo de ativo");
 
         var position = positionRepository
                 .findByWalletAndAsset(wallet, asset)
@@ -240,7 +249,7 @@ public class TransactionService {
             if (parsed.getYear() < 1) throw new DateTimeParseException("Ano inválido", dateString, 0);
             return parsed;
         } catch (DateTimeParseException e) {
-            throw new TransactionException("Data inválida. Use o formato dd/MM/yyyy");
+            throw new TransactionException("date", "Data inválida. Use o formato dd/MM/yyyy");
         }
     }
 
@@ -262,19 +271,20 @@ public class TransactionService {
         }
     }
 
-    private void validateManualRequest(CreateTransactionRequest request) {
+    private LocalDate validateManualRequest(CreateTransactionRequest request) {
         if (request.price().compareTo(MAX_MANUAL_UNIT_PRICE) > 0) {
-            throw new TransactionException(CreateTransactionRequest.UNIT_PRICE_LIMIT_MESSAGE);
+            throw new TransactionException("price", CreateTransactionRequest.UNIT_PRICE_LIMIT_MESSAGE);
         }
-        if (request.currency() == null) throw new TransactionException("Moeda é obrigatória: BRL ou USD.");
-        if (request.date() == null || request.date().isBlank()) throw new TransactionException("Data da operação é obrigatória.");
+        if (request.currency() == null) throw new TransactionException("currency", "Moeda é obrigatória: BRL ou USD.");
+        if (request.date() == null || request.date().isBlank()) throw new TransactionException("date", "Data da operação é obrigatória.");
         if (request.price().scale() > 2) {
-            throw new TransactionException("Preço manual deve ter no máximo duas casas decimais.");
+            throw new TransactionException("price", "Preço manual deve ter no máximo duas casas decimais.");
         }
         if (request.assetType() == null || TransactionOptions.available()
                 .assetTypes().stream().noneMatch(option -> option.code().equals(request.assetType()))) {
-            throw new TransactionException("Selecione um tipo de ativo válido do catálogo.");
+            throw new TransactionException("assetType", "Selecione um tipo de ativo válido do catálogo.");
         }
+        return parseDate(request.date());
     }
 
     private AssetPosition createEmptyPosition(Wallet wallet, Asset asset) {

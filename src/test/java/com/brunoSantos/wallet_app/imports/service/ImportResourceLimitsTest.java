@@ -3,6 +3,7 @@ package com.brunoSantos.wallet_app.imports.service;
 import com.brunoSantos.wallet_app.asset.provider.AssetProvider;
 import com.brunoSantos.wallet_app.asset.provider.AssetTickerResult;
 import com.brunoSantos.wallet_app.shared.exception.ImportException;
+import com.brunoSantos.wallet_app.shared.testing.LogCapture;
 import com.brunoSantos.wallet_app.transaction.exception.DuplicateImportException;
 import com.brunoSantos.wallet_app.transaction.service.TransactionService;
 import com.brunoSantos.wallet_app.wallet.domain.Wallet;
@@ -282,11 +283,17 @@ class ImportResourceLimitsTest {
 
     @Test
     void executor_rejection_before_any_task_is_503_and_releases_upload_permit() throws Exception {
-        var rejecting = new ImportService(wallets, transactions, provider, command -> { throw new RejectedExecutionException(); });
+        var rejecting = new ImportService(wallets, transactions, provider, command -> {
+            throw new RejectedExecutionException("T5_SYNTHETIC_REJECTED_TASK");
+        });
         var file = file(true, workbook -> {});
-        for (int i = 0; i < 3; i++) {
-            assertThatThrownBy(() -> rejecting.importTransactions(1L, file))
-                    .isInstanceOfSatisfying(ResponseStatusException.class, ex -> assertThat(ex.getStatusCode().value()).isEqualTo(503));
+        try (var logs = new LogCapture(ImportService.class)) {
+            for (int i = 0; i < 3; i++) {
+                assertThatThrownBy(() -> rejecting.importTransactions(1L, file))
+                        .isInstanceOfSatisfying(ResponseStatusException.class, ex -> assertThat(ex.getStatusCode().value()).isEqualTo(503));
+            }
+            assertThat(logs.messagesWithoutThrowables()).hasSize(3).doesNotHaveDuplicates()
+                    .allSatisfy(event -> assertThat(event).matches("import_rejected importId=[0-9a-f-]{36} category=EXECUTOR_SATURATED"));
         }
         verifyNoInteractions(transactions, provider);
     }
@@ -296,7 +303,8 @@ class ImportResourceLimitsTest {
         var accepted = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         AtomicInteger submissions = new AtomicInteger();
-        try (var worker = Executors.newSingleThreadExecutor(); var caller = Executors.newSingleThreadExecutor()) {
+        try (var logs = new LogCapture(ImportService.class);
+             var worker = Executors.newSingleThreadExecutor(); var caller = Executors.newSingleThreadExecutor()) {
             Executor executor = command -> {
                 if (submissions.incrementAndGet() > 1) throw new RejectedExecutionException();
                 worker.execute(command);
@@ -319,9 +327,35 @@ class ImportResourceLimitsTest {
             var result = response.get(10, TimeUnit.SECONDS);
             assertThat(result.successCount()).isEqualTo(1);
             assertThat(result.errors()).extracting(error -> error.rowNumber()).containsExactly(3, 4);
+            assertThat(logs.messagesWithoutThrowables()).singleElement().satisfies(event -> assertThat(event).matches(
+                    "import_completed importId=[0-9a-f-]{36} totalRows=3 successCount=1 errorCount=2 ignoredCount=0 duplicateCount=0 executorRejectedRows=2"));
             verify(transactions).createImported(any(), any());
             verify(provider, never()).validate("VALE3");
         }
+    }
+
+    @Test
+    void groups_empty_provider_responses_without_logging_ticker_or_losing_other_group() throws Exception {
+        var sensitiveCell = "T5_SYNTHETIC_CELL";
+        when(provider.validate("PETR4")).thenReturn(ticker("PETR4"));
+        when(provider.validate(sensitiveCell)).thenReturn(null);
+        var file = file(true, workbook -> {
+            row(workbook.getSheetAt(0), 2, sensitiveCell);
+            row(workbook.getSheetAt(0), 3, sensitiveCell);
+        });
+
+        try (var logs = new LogCapture(ImportService.class)) {
+            var result = service.importTransactions(1L, file);
+            assertThat(result.successCount()).isEqualTo(1);
+            assertThat(result.errors()).extracting(error -> error.rowNumber()).containsExactly(3, 4);
+            var events = logs.messagesWithoutThrowables();
+            assertThat(events).hasSize(2);
+            assertThat(events.getFirst()).matches("import_ticker_failed importId=[0-9a-f-]{36} firstRow=3 category=BAD_RESPONSE failedRows=2");
+            assertThat(events.getLast()).isEqualTo("import_completed " + events.getFirst().split(" ")[1]
+                    + " totalRows=3 successCount=1 errorCount=2 ignoredCount=0 duplicateCount=0 executorRejectedRows=0");
+        }
+        verify(provider, times(4)).validate(sensitiveCell);
+        verify(transactions).createImported(any(), any());
     }
 
     @Test

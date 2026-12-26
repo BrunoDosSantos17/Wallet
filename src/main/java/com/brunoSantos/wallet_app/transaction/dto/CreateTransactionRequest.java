@@ -2,6 +2,8 @@ package com.brunoSantos.wallet_app.transaction.dto;
 
 import com.brunoSantos.wallet_app.transaction.domain.TransactionType;
 import com.brunoSantos.wallet_app.transaction.domain.TransactionCurrency;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Size;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -11,32 +13,33 @@ import jakarta.validation.constraints.DecimalMax;
 import java.math.BigDecimal;
 
 public record CreateTransactionRequest(
-        @NotNull
-        @Positive
+        @NotNull(message = "Carteira é obrigatória.")
+        @Positive(message = "Identificador deve ser positivo.")
         Long walletId,
 
-        @NotBlank
+        @NotBlank(message = "Ticker é obrigatório.")
+        @Size(max = 255, message = "Ticker deve ter até 255 caracteres.")
         String ticker,
 
-        @NotNull
+        @NotNull(message = "Tipo da operação é obrigatório.")
         TransactionType type,
 
-        String assetType,
+        @NotBlank(message = "Selecione o tipo de ativo.") String assetType,
         BigDecimal lastPrice,
 
-        @NotNull
-        @Positive
+        @NotNull(message = "Quantidade é obrigatória.")
+        @Positive(message = "Quantidade deve ser maior que zero.")
         BigDecimal quantity,
 
-        @NotNull
-        @Positive
+        @NotNull(message = "Preço é obrigatório.")
+        @Positive(message = "Preço deve ser maior que zero.")
         @DecimalMax(value = MAX_MANUAL_UNIT_PRICE, message = UNIT_PRICE_LIMIT_MESSAGE)
         BigDecimal price,
 
         @Pattern(regexp = "^\\d{2}/\\d{2}/\\d{4}$", message = "Data deve estar no formato dd/MM/yyyy")
-        String date,
-        TransactionCurrency currency,
-        ConversionRequest conversion
+        @NotNull(message = "Data da operação é obrigatória.") String date,
+        @NotNull(message = "Moeda é obrigatória: BRL ou USD.") TransactionCurrency currency,
+        @Valid ConversionRequest conversion
 ) {
     public static final String MAX_MANUAL_UNIT_PRICE = "1000000.00";
     public static final String UNIT_PRICE_LIMIT_MESSAGE = "Preço unitário deve ser no máximo 1.000.000,00.";

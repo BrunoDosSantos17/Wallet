@@ -7,16 +7,13 @@ import com.brunoSantos.wallet_app.asset.provider.AssetTickerResult;
 import com.brunoSantos.wallet_app.asset.refresh.RefreshOutcome;
 import com.brunoSantos.wallet_app.asset.repository.AssetRepository;
 import com.brunoSantos.wallet_app.shared.exception.TicketNotFoundException;
+import com.brunoSantos.wallet_app.shared.exception.ProviderFailure;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestClientResponseException;
 
-import java.net.SocketTimeoutException;
-import java.net.http.HttpTimeoutException;
 import java.time.LocalDateTime;
 import java.util.Optional;
-import java.util.concurrent.TimeoutException;
 
 @Service
 @RequiredArgsConstructor
@@ -28,7 +25,7 @@ public class AssetPriceService {
     public Asset updatePrice(String ticker) {
 
         var asset = assetRepository.findByTicker(ticker)
-                .orElseThrow();
+                .orElseThrow(() -> new TicketNotFoundException(404, "Ativo não encontrado"));
 
         if (asset.getType() == AssetType.STOCK_ABROAD) return asset;
 
@@ -43,7 +40,7 @@ public class AssetPriceService {
             // The scalar getPrice contract discards currency; never use it for persistence.
             quote = priceProvider.validate(asset.getTicker());
         } catch (TicketNotFoundException | RestClientException ex) {
-            return isTimeout(ex) ? RefreshOutcome.TIMEOUT : RefreshOutcome.FAILED;
+            return ProviderFailure.classify(ex) == ProviderFailure.TIMEOUT ? RefreshOutcome.TIMEOUT : RefreshOutcome.FAILED;
         }
         return saveQuote(asset, quote).isPresent() ? RefreshOutcome.UPDATED : RefreshOutcome.FAILED;
     }
@@ -55,16 +52,6 @@ public class AssetPriceService {
             return Optional.empty();
         }
         return Optional.of(assetRepository.save(asset));
-    }
-
-    private boolean isTimeout(Throwable failure) {
-        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-            if (cause instanceof SocketTimeoutException || cause instanceof HttpTimeoutException
-                    || cause instanceof TimeoutException) return true;
-            if (cause instanceof RestClientResponseException response
-                    && (response.getStatusCode().value() == 408 || response.getStatusCode().value() == 504)) return true;
-        }
-        return false;
     }
 
 }

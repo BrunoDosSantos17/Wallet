@@ -70,4 +70,19 @@ class AwesomeApiServiceTest {
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("404 NOT_FOUND");
     }
+
+    @Test
+    void missing_body_or_incomplete_quote_is_bad_gateway_not_not_found() {
+        var incomplete = new AwesomeApiQuote("USD", "BRL", "T5_SYNTHETIC_RESPONSE",
+                null, null, null, null, null, null, null, null);
+        when(awesomeApiClient.getLatestQuote("USD-BRL")).thenReturn(null, Map.of("USDBRL", incomplete));
+
+        for (int i = 0; i < 2; i++) {
+            assertThatThrownBy(() -> awesomeApiService.getLatestQuote("USD-BRL"))
+                    .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
+                        assertThat(ex.getStatusCode().value()).isEqualTo(502);
+                        assertThat(ex.getReason()).isEqualTo("Resposta de cotação inválida");
+                    });
+        }
+    }
 }

@@ -6,6 +6,7 @@ import com.brunoSantos.wallet_app.transaction.dto.CreateTransactionRequest;
 import com.brunoSantos.wallet_app.transaction.dto.ConversionRequest;
 import com.brunoSantos.wallet_app.transaction.exception.ConversionRequiredException;
 import com.brunoSantos.wallet_app.transaction.exception.TransactionException;
+import com.brunoSantos.wallet_app.transaction.exception.TransactionConflictException;
 import com.brunoSantos.wallet_app.shared.financial.FinancialPrecision;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -38,14 +39,14 @@ public class TransactionCurrencyPolicy {
             return new AppliedPrice(request.price(), request.currency(), null);
         }
         if (hasBalance && position.getCurrency() == null) {
-            throw new TransactionException("A moeda da posição legada é desconhecida. Reconcilie a posição antes de operar.");
+            throw new TransactionConflictException("currency", "A moeda da posição legada é desconhecida. Reconcilie a posição antes de operar.");
         }
         boolean needsConversion = hasBalance && position.getCurrency() == TransactionCurrency.BRL
                 && request.currency() == TransactionCurrency.USD;
         if (!needsConversion) {
             if (request.conversion() != null) throw conflict();
             if (hasBalance && position.getCurrency() != request.currency()) {
-                throw new TransactionException("Operação BRL sobre posição USD não é suportada. Nenhuma conversão foi realizada.");
+                throw new TransactionConflictException("currency", "Operação BRL sobre posição USD não é suportada. Nenhuma conversão foi realizada.");
             }
             return new AppliedPrice(request.price(), request.currency(), null);
         }
@@ -61,7 +62,7 @@ public class TransactionCurrencyPolicy {
         } else {
             rate = confirmation.rate();
             if (rate == null || rate.signum() <= 0 || rate.scale() > 2) {
-                throw new TransactionException("Cotação manual deve ser positiva e ter no máximo duas casas decimais.");
+                throw new TransactionException("conversion.rate", "Cotação manual deve ser positiva e ter no máximo duas casas decimais.");
             }
         }
         try {
@@ -69,7 +70,7 @@ public class TransactionCurrencyPolicy {
             if (converted.signum() <= 0) throw new IllegalArgumentException("Preço convertido deve permanecer positivo.");
             return new AppliedPrice(converted, TransactionCurrency.BRL, rate);
         } catch (IllegalArgumentException ex) {
-            throw new TransactionException(ex.getMessage());
+            throw new TransactionException("conversion.rate", ex.getMessage());
         }
     }
 
