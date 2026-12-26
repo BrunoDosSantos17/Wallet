@@ -13,17 +13,13 @@ public class TransactionExchangeRateService {
     private final AwesomeApiClient client;
 
     public BigDecimal currentRate() {
-        try {
-            var quotes = client.getRawQuote("USD-BRL");
-            var quote = quotes == null ? null : quotes.get("USDBRL");
-            if (quote == null || !"USD".equals(quote.code()) || !"BRL".equals(quote.codeIn())
-                    || quote.bid() == null || quote.bid().signum() <= 0) {
-                throw new IllegalStateException("Cotação inválida");
-            }
-            return quote.bid();
-        } catch (RuntimeException ex) {
+        var quotes = client.getRawQuote("USD-BRL");
+        var quote = quotes == null ? null : quotes.get("USDBRL");
+        if (quote == null || !"USD".equals(quote.code()) || !"BRL".equals(quote.codeIn())
+                || quote.bid() == null || quote.bid().signum() <= 0) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
-                    "Cotação USD/BRL indisponível. Nenhuma operação foi registrada.", ex);
+                    "Cotação USD/BRL indisponível. Nenhuma operação foi registrada.");
         }
+        return quote.bid();
     }
 }

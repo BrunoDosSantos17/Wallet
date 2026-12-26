@@ -3,6 +3,7 @@ package com.brunoSantos.wallet_app.imports.service;
 import com.brunoSantos.wallet_app.asset.provider.AssetProvider;
 import com.brunoSantos.wallet_app.asset.provider.AssetTickerResult;
 import com.brunoSantos.wallet_app.imports.dto.ImportResponse;
+import com.brunoSantos.wallet_app.shared.exception.ImportException;
 import com.brunoSantos.wallet_app.shared.exception.TicketNotFoundException;
 import com.brunoSantos.wallet_app.transaction.domain.Transaction;
 import com.brunoSantos.wallet_app.transaction.domain.TransactionType;
@@ -114,6 +115,22 @@ class ImportServiceTest {
                     out.toByteArray()
             );
         }
+    }
+
+    @Test
+    void keeps_public_parsing_and_validation_helpers_compatible() throws IOException {
+        try (var workbook = new XSSFWorkbook()) {
+            var cell = workbook.createSheet().createRow(0).createCell(0);
+            cell.setCellValue(" 1.234,56 ");
+            assertThat(importService.getCellStringValue(cell)).isEqualTo("1.234,56");
+            assertThat(importService.getCellNumericValue(cell)).isEqualByComparingTo("1234.56");
+        }
+        assertThat(importService.parseDate(" 29/02/2024 ", null)).isEqualTo(LocalDate.of(2024, 2, 29));
+        assertThat(importService.mapTransactionType("VENDA")).isEqualTo(TransactionType.SELL);
+        assertThatThrownBy(() -> importService.validateNotEmpty(" ", "obrigatório"))
+                .isInstanceOf(ImportException.class).hasMessage("obrigatório");
+        assertThatThrownBy(() -> importService.validatePositive(BigDecimal.ZERO, "deve ser positivo"))
+                .isInstanceOf(ImportException.class).hasMessage("deve ser positivo");
     }
 
     @Test

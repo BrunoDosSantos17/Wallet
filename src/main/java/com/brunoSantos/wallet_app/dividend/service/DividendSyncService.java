@@ -8,6 +8,8 @@ import com.brunoSantos.wallet_app.dividend.provider.DividendProvider;
 import com.brunoSantos.wallet_app.dividend.provider.DividendProvider.Event;
 import com.brunoSantos.wallet_app.position.repository.AssetPositionRepository;
 import com.brunoSantos.wallet_app.shared.financial.FinancialPrecision;
+import com.brunoSantos.wallet_app.shared.exception.InvalidParameterException;
+import com.brunoSantos.wallet_app.wallet.exception.WalletNotFoundException;
 import com.brunoSantos.wallet_app.transaction.domain.Transaction;
 import com.brunoSantos.wallet_app.transaction.domain.TransactionType;
 import com.brunoSantos.wallet_app.transaction.repository.TransactionRepository;
@@ -49,10 +51,10 @@ public class DividendSyncService {
     @Transactional
     public SyncResult sync(Long positionId, LocalDate inicio) {
         LocalDate hoje = LocalDate.now(ZoneId.of("America/Sao_Paulo"));
-        if (inicio == null || inicio.isAfter(hoje)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Data inicial inválida");
+        if (inicio == null || inicio.getYear() < 1 || inicio.isAfter(hoje)) throw new InvalidParameterException("inicio", "Data inicial inválida");
         var position = positions.findById(positionId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Posição não encontrada"));
         var walletId = position.getWallet().getId();
-        wallets.findByIdForUpdate(walletId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Carteira não encontrada"));
+        wallets.findByIdForUpdate(walletId).orElseThrow(WalletNotFoundException::new);
         String ticker = position.getAsset().getTicker();
         AssetType assetType = position.getAsset().getType();
         var matchingProviders = providers.stream().filter(provider -> provider.supports(assetType)).toList();

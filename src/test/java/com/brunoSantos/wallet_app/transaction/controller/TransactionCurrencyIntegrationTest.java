@@ -78,7 +78,7 @@ class TransactionCurrencyIntegrationTest {
 
     @Test void original_brl_and_usd_are_persisted_without_conversion_and_dto_has_currency() throws Exception {
         for (String currency : new String[]{"BRL","USD"}) {
-            var f=fixture(); var response=json.readTree(postBody(body(f,currency,""),200));
+            var f=fixture(); var response=json.readTree(postBody(body(f,currency,""),201));
             assertThat(response.get("currency").asText()).isEqualTo(currency);
             assertThat(response.get("originalCurrency").asText()).isEqualTo(currency);
             assertThat(response.get("originalPrice").decimalValue()).isEqualByComparingTo("10.25");
@@ -90,12 +90,15 @@ class TransactionCurrencyIntegrationTest {
     }
 
     @Test void challenge_does_not_write_and_manual_confirmation_preserves_audit_and_rejects_replay() throws Exception {
-        var f=fixture(); postBody(body(f,"BRL",""),200);
+        var f=fixture(); postBody(body(f,"BRL",""),201);
         String challenge=postBody(body(f,"USD",""),409);
+        assertThat(json.readTree(challenge).get("status").intValue()).isEqualTo(409);
+        assertThat(json.readTree(challenge).get("errors").isArray()).isTrue();
+        assertThat(json.readTree(challenge).get("errors").size()).isZero();
         assertThat(json.readTree(challenge).get("code").asText()).isEqualTo("CONVERSION_REQUIRED");
         assertThat(count(f)).isEqualTo(1);
         String conversion=confirm(challenge,"MANUAL","5.12");
-        var saved=json.readTree(postBody(body(f,"USD",conversion),200));
+        var saved=json.readTree(postBody(body(f,"USD",conversion),201));
         assertThat(saved.get("price").decimalValue()).isEqualByComparingTo("52.48");
         assertThat(saved.get("currency").asText()).isEqualTo("BRL");
         assertThat(saved.get("originalCurrency").asText()).isEqualTo("USD");
@@ -108,12 +111,12 @@ class TransactionCurrencyIntegrationTest {
     }
 
     @Test void current_confirmation_requeries_and_uses_new_rate_not_client_rate() throws Exception {
-        var f=fixture(); postBody(body(f,"BRL",""),200);
+        var f=fixture(); postBody(body(f,"BRL",""),201);
         var challenge=postBody(body(f,"USD",""),409);
         rate("5.123456789");
         mvc.perform(get("/transactions/exchange-rate")).andExpect(status().isOk());
         rate("5.223456789");
-        var saved=json.readTree(postBody(body(f,"USD",confirm(challenge,"CURRENT","999")),200));
+        var saved=json.readTree(postBody(body(f,"USD",confirm(challenge,"CURRENT","999")),201));
         assertThat(saved.get("exchangeRate").asText()).isEqualTo("5.223456789");
         assertThat(saved.get("price").decimalValue()).isEqualByComparingTo("53.54043209");
         assertThat(jdbc.queryForObject("select exchange_rate from \"TRANSACTION\" where id=?",BigDecimal.class,saved.get("id").longValue())).isEqualByComparingTo("5.223456789");
@@ -121,15 +124,17 @@ class TransactionCurrencyIntegrationTest {
     }
 
     @Test void failed_quote_invalid_manual_and_changed_context_never_mutate_position() throws Exception {
-        var f=fixture(); postBody(body(f,"BRL",""),200);
+        var f=fixture(); postBody(body(f,"BRL",""),201);
         String challenge=postBody(body(f,"USD",""),409);
-        when(quotes.getRawQuote("USD-BRL")).thenThrow(new IllegalStateException("provider unavailable"));
-        postBody(body(f,"USD",confirm(challenge,"CURRENT",null)),502);
+        when(quotes.getRawQuote("USD-BRL")).thenThrow(new IllegalStateException("internal"))
+                .thenThrow(new org.springframework.web.client.RestClientException("provider unavailable"));
+        assertThat(postBody(body(f,"USD",confirm(challenge,"CURRENT",null)),500)).doesNotContain("internal");
+        assertThat(postBody(body(f,"USD",confirm(challenge,"CURRENT",null)),502)).doesNotContain("provider unavailable");
         for (String value:new String[]{"0","-1","1.234"}) postBody(body(f,"USD",confirm(challenge,"MANUAL",value)),400);
         postBody(body(f,"USD",confirm(challenge,"MANUAL","5")).replace("10.25","10.26"),409);
         assertThat(count(f)).isEqualTo(1);
         assertThat(jdbc.queryForObject("select average_price from asset_position where wallet_id=?",BigDecimal.class,f.wallet())).isEqualByComparingTo("10.25");
-        postBody(body(f,"BRL",""),200); // concurrent operation makes the old consent obsolete
+        postBody(body(f,"BRL",""),201); // concurrent operation makes the old consent obsolete
         postBody(body(f,"USD",confirm(challenge,"MANUAL","5")),409);
         assertThat(count(f)).isEqualTo(2);
     }
@@ -138,11 +143,11 @@ class TransactionCurrencyIntegrationTest {
         var legacy=fixture();
         service.createImported(new CreateTransactionRequest(legacy.wallet(),legacy.ticker(),TransactionType.BUY,"stock",null,
                 BigDecimal.ONE,new BigDecimal("1.12345678"),"01/01/2026"),info(legacy.ticker()));
-        assertThat(postBody(body(legacy,"BRL",""),400)).contains("desconhecida");
+        assertThat(postBody(body(legacy,"BRL",""),409)).contains("desconhecida");
         assertThat(jdbc.queryForObject("select price from \"TRANSACTION\" where wallet_id=?",BigDecimal.class,legacy.wallet())).isEqualByComparingTo("1.12345678");
         assertThat(jdbc.queryForObject("select currency from asset_position where wallet_id=?",String.class,legacy.wallet())).isNull();
-        var usd=fixture(); postBody(body(usd,"USD",""),200);
-        assertThat(postBody(body(usd,"BRL",""),400)).contains("não é suportada");
+        var usd=fixture(); postBody(body(usd,"USD",""),201);
+        assertThat(postBody(body(usd,"BRL",""),409)).contains("não é suportada");
         assertThatThrownBy(()->service.createImported(new CreateTransactionRequest(usd.wallet(),usd.ticker(),TransactionType.BUY,"stock",null,
                 BigDecimal.ONE,BigDecimal.TEN,"01/01/2026"),info(usd.ticker()))).hasMessageContaining("sem moeda");
         assertThat(count(usd)).isEqualTo(1);
@@ -157,9 +162,9 @@ class TransactionCurrencyIntegrationTest {
     }
 
     @Test void zero_balance_can_start_a_new_currency_without_converting_old_history() throws Exception {
-        var f=fixture();postBody(body(f,"USD",""),200);
-        postBody(body(f,"USD","").replace("BUY","SELL"),200);
-        postBody(body(f,"BRL",""),200);
+        var f=fixture();postBody(body(f,"USD",""),201);
+        postBody(body(f,"USD","").replace("BUY","SELL"),201);
+        postBody(body(f,"BRL",""),201);
         assertThat(jdbc.queryForObject("select currency from asset_position where wallet_id=?",String.class,f.wallet())).isEqualTo("BRL");
         assertThat(jdbc.queryForObject("select average_price from asset_position where wallet_id=?",BigDecimal.class,f.wallet())).isEqualByComparingTo("10.25");
         verifyNoInteractions(quotes);
@@ -169,7 +174,7 @@ class TransactionCurrencyIntegrationTest {
         var f=fixture();
         when(provider.validate(f.ticker())).thenReturn(new AssetTickerResult(f.ticker(),f.ticker(),false,
                 "Synthetic","Synthetic","stock","stock","Synthetic","USD",null,null,true,new BigDecimal("123.45")));
-        postBody(body(f,"USD",""),200);
+        postBody(body(f,"USD",""),201);
         BigDecimal marketQuote=jdbc.queryForObject("select current_price from asset where ticker=?",BigDecimal.class,f.ticker());
         assertThat(marketQuote == null || marketQuote.signum() == 0)
                 .as("known USD quote must not enter the BRL market-value pipeline without authorized conversion; persisted=%s",marketQuote)
@@ -181,7 +186,7 @@ class TransactionCurrencyIntegrationTest {
             var f=fixture();
             when(provider.validate(f.ticker())).thenReturn(new AssetTickerResult(f.ticker(),f.ticker(),false,
                     "Synthetic","Synthetic","stock","stock",null,currency,null,null,true,new BigDecimal("123.45")));
-            var response=json.readTree(postBody(body(f,"USD",""),200));
+            var response=json.readTree(postBody(body(f,"USD",""),201));
             assertThat(response.get("currency").asText()).isEqualTo("USD");
             assertThat(response.get("originalPrice").decimalValue()).isEqualByComparingTo("10.25");
             assertThat(response.get("exchangeRate").isNull()).isTrue();
@@ -211,12 +216,12 @@ class TransactionCurrencyIntegrationTest {
         var f=fixture();
         when(provider.validate(f.ticker())).thenReturn(new AssetTickerResult(f.ticker(),f.ticker(),false,
                 "Synthetic","Synthetic","stock","stock",null,"BRL",null,null,true,new BigDecimal("100")));
-        postBody(body(f,"BRL",""),200);
+        postBody(body(f,"BRL",""),201);
         var time=jdbc.queryForObject("select last_update from asset where ticker=?",java.time.LocalDateTime.class,f.ticker());
         when(provider.validate(f.ticker())).thenReturn(new AssetTickerResult(f.ticker(),f.ticker(),false,
                 "Synthetic","Synthetic","stock","stock",null,"USD",null,null,true,new BigDecimal("999")));
         String challenge=postBody(body(f,"USD",""),409);
-        var converted=json.readTree(postBody(body(f,"USD",confirm(challenge,"MANUAL","5.12")),200));
+        var converted=json.readTree(postBody(body(f,"USD",confirm(challenge,"MANUAL","5.12")),201));
         assertThat(converted.get("currency").asText()).isEqualTo("BRL");
         assertThat(converted.get("originalCurrency").asText()).isEqualTo("USD");
         assertThat(converted.get("price").decimalValue()).isEqualByComparingTo("52.48");
@@ -241,7 +246,7 @@ class TransactionCurrencyIntegrationTest {
     }
 
     @Test void summary_and_position_distinguish_verified_zero_from_missing_or_unproven_prices_and_ignore_closed_positions() throws Exception {
-        var f=fixture(); postBody(body(f,"USD",""),200);
+        var f=fixture(); postBody(body(f,"USD",""),201);
         Object[][] cases={{"BRL",BigDecimal.ZERO,true},{null,BigDecimal.ZERO,false},{"USD",BigDecimal.ZERO,false},
                 {"BRL",null,false},{"BRL",BigDecimal.ONE.negate(),false}};
         for(Object[] scenario:cases) {
@@ -275,7 +280,7 @@ class TransactionCurrencyIntegrationTest {
     }
 
     @Test void converted_underflow_and_overflow_roll_back_and_allow_retry_with_same_consent() throws Exception {
-        var f=fixture(); postBody(body(f,"BRL",""),200);
+        var f=fixture(); postBody(body(f,"BRL",""),201);
         var challenge=postBody(body(f,"USD",""),409);
         for (String invalidRate : new String[]{"0.00000000000000000001", "1000000000000000000000000000000"}) {
             rate(invalidRate);
@@ -285,12 +290,12 @@ class TransactionCurrencyIntegrationTest {
             assertThat(jdbc.queryForObject("select average_price from asset_position where wallet_id=?",BigDecimal.class,f.wallet())).isEqualByComparingTo("10.25");
         }
         rate("5.12");
-        postBody(body(f,"USD",confirm(challenge,"CURRENT",null)),200);
+        postBody(body(f,"USD",confirm(challenge,"CURRENT",null)),201);
         assertThat(count(f)).isEqualTo(2);
     }
 
     @Test void insufficient_sell_after_conversion_keeps_audit_and_position_unchanged() throws Exception {
-        var f=fixture(); postBody(body(f,"BRL",""),200);
+        var f=fixture(); postBody(body(f,"BRL",""),201);
         String sell=body(f,"USD","").replace("BUY","SELL").replace("0.5","0.75");
         var challenge=postBody(sell,409);
         String consent=confirm(challenge,"MANUAL","5.12");
@@ -303,7 +308,7 @@ class TransactionCurrencyIntegrationTest {
     }
 
     @Test void two_concurrent_confirmations_cannot_apply_the_same_version_twice() throws Exception {
-        var f=fixture();postBody(body(f,"BRL",""),200);
+        var f=fixture();postBody(body(f,"BRL",""),201);
         var c=json.readTree(postBody(body(f,"USD",""),409));
         var consent=new com.brunoSantos.wallet_app.transaction.dto.ConversionRequest(
                 com.brunoSantos.wallet_app.transaction.dto.ConversionRequest.Mode.MANUAL,new BigDecimal("5.12"),

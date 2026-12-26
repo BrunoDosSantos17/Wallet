@@ -2,6 +2,7 @@ package com.brunoSantos.wallet_app.integration.awesomeapi.service;
 
 import com.brunoSantos.wallet_app.integration.awesomeapi.client.AwesomeApiClient;
 import com.brunoSantos.wallet_app.integration.awesomeapi.dto.AwesomeApiQuote;
+import com.brunoSantos.wallet_app.shared.exception.InvalidParameterException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -20,18 +21,23 @@ public class AwesomeApiService {
 
     public AwesomeApiQuote getLatestQuote(String currencyPair) {
         if (currencyPair == null || !CURRENCY_PAIR_PATTERN.matcher(currencyPair).matches()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+            throw new InvalidParameterException("pair",
                     "Par inválido. Informe o formato XXX-YYY, por exemplo USD-BRL.");
         }
 
         var normalizedPair = currencyPair.toUpperCase(Locale.ROOT);
         var quotes = awesomeApiClient.getLatestQuote(normalizedPair);
 
-        if (quotes == null || quotes.isEmpty()) {
+        if (quotes != null && quotes.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND,
                     "Nenhuma cotação encontrada para o par " + normalizedPair);
         }
 
-        return quotes.values().iterator().next();
+        var quote = quotes == null ? null : quotes.get(normalizedPair.replace("-", ""));
+        if (quote == null || !normalizedPair.equals(quote.code() + "-" + quote.codeIn())
+                || quote.bid() == null || quote.bid().signum() <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Resposta de cotação inválida");
+        }
+        return quote;
     }
 }

@@ -2,6 +2,7 @@ package com.brunoSantos.wallet_app.integration.awesomeapi.controller;
 
 import com.brunoSantos.wallet_app.integration.awesomeapi.dto.AwesomeApiQuote;
 import com.brunoSantos.wallet_app.integration.awesomeapi.service.AwesomeApiService;
+import com.brunoSantos.wallet_app.shared.config.OpenApiConfiguration.ApiErrors;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -20,6 +21,7 @@ public class CurrencyController {
     private final AwesomeApiService awesomeApiService;
 
     @GetMapping("/{pair}")
+    @ApiErrors({400, 404, 502, 503, 504})
     @Operation(summary = "Consultar cotação de um par de moedas", description = "Retorna a cotação mais recente de um único par, por exemplo USD-BRL.")
     public AwesomeApiQuote getLatestQuote(
             @Parameter(description = "Par de moedas no formato XXX-YYY", example = "USD-BRL")

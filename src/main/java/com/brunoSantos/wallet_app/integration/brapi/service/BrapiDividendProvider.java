@@ -50,5 +50,5 @@ public class BrapiDividendProvider implements DividendProvider {
         try { return LocalDate.parse(value.substring(0, 10)); }
         catch (RuntimeException ex) { throw invalid("Data do evento ausente ou inválida"); }
     }
-    private static ResponseStatusException invalid(String message) { return new ResponseStatusException(HttpStatus.CONFLICT, message); }
+    private static ResponseStatusException invalid(String message) { return new ResponseStatusException(HttpStatus.BAD_GATEWAY, message); }
 }

@@ -64,7 +64,7 @@ class TransactionH2IntegrationTest {
         LocalDate beforeBuy = LocalDate.now();
         String buy = mvc.perform(post("/transactions").contentType("application/json")
                         .content(payload(wallet, ticker, "BUY", "1.500000000000", "38.75000000", effectiveBuy)))
-                .andExpect(status().isOk())
+                .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.type").value("BUY"))
                 .andExpect(jsonPath("$.ticker").value(ticker))
                 .andExpect(jsonPath("$.transactionDate").value(effectiveBuy.toString()))
@@ -78,7 +78,7 @@ class TransactionH2IntegrationTest {
         LocalDate beforeSell = LocalDate.now();
         String sell = mvc.perform(post("/transactions").contentType("application/json")
                         .content(payload(wallet, ticker, "SELL", "0.500000000000", "39.25000000", effectiveSell)))
-                .andExpect(status().isOk())
+                .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.type").value("SELL"))
                 .andExpect(jsonPath("$.ticker").value(ticker))
                 .andExpect(jsonPath("$.transactionDate").value(effectiveSell.toString()))
@@ -105,10 +105,11 @@ class TransactionH2IntegrationTest {
                 .andExpect(status().isBadRequest());
         mvc.perform(post("/transactions").contentType("application/json")
                         .content(payload(wallet, ticker, "BUY", "1", "10", "31/02/2026")))
-                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").exists());
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").exists())
+                .andExpect(jsonPath("$.errors[0].field").value("date"));
         mvc.perform(post("/transactions").contentType("application/json")
                         .content(payload(Long.MAX_VALUE, ticker, "BUY", "1", "10", date)))
-                .andExpect(status().isBadRequest())
+                .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.message").value("Carteira não encontrada"));
         // Service has already created an asset and empty position when sell throws;
         // absence of both proves rollback of a real service transaction, not test-fixture rollback.
@@ -149,7 +150,7 @@ class TransactionH2IntegrationTest {
                 .hasMessageContaining("duplicada");
         mvc.perform(post("/transactions").contentType("application/json")
                         .content(payload(wallet, ticker, "BUY", "1", "10", effective.minusDays(1))))
-                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").exists());
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.message").exists());
         assertThat(count(wallet)).isEqualTo(1);
         assertThat(balance(wallet, ticker)).isEqualByComparingTo("2");
     }
@@ -213,7 +214,7 @@ class TransactionH2IntegrationTest {
 
         mvc.perform(post("/transactions").contentType("application/json")
                         .content(payload(selected, ticker, "BUY", "3", "10", "01/11/2026")))
-                .andExpect(status().isOk());
+                .andExpect(status().isCreated());
         mvc.perform(multipart("/wallet/{walletId}/import", selected).file(movementWorkbook(ticker, true)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.successCount").value(2));

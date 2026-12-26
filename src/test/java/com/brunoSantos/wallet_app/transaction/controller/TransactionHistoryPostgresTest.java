@@ -16,6 +16,7 @@ import java.time.LocalDate;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -91,6 +92,26 @@ class TransactionHistoryPostgresTest {
                 LocalDate.parse("2026-10-30"), LocalDate.parse("2026-10-31"));
         assertThat(plan).isNotEmpty();
         System.out.println("I3 PostgreSQL EXPLAIN: " + plan);
+    }
+
+    @Test
+    void legacy_history_keeps_registration_date_without_inventing_effective_date_or_currency() throws Exception {
+        long selected = wallet();
+        String ticker = "L" + UUID.randomUUID();
+        jdbc.update("insert into asset(ticker) values (?)", ticker);
+        jdbc.update("""
+                insert into "transaction" (wallet_id, asset_ticker, type, quantity, price, date)
+                values (?, ?, 'BUY', 1, 38.75, '2024-02-29')
+                """, selected, ticker);
+
+        mvc.perform(get("/wallet/{walletId}/transactions", selected)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].date").value("2024-02-29"))
+                .andExpect(jsonPath("$.content[0].transactionDate").value(nullValue()))
+                .andExpect(jsonPath("$.content[0].nameAsset").value(nullValue()))
+                .andExpect(jsonPath("$.content[0].currency").value(nullValue()))
+                .andExpect(jsonPath("$.content[0].originalCurrency").value(nullValue()))
+                .andExpect(jsonPath("$.content[0].originalPrice").value(nullValue()))
+                .andExpect(jsonPath("$.content[0].exchangeRate").value(nullValue()));
     }
 
     @Test

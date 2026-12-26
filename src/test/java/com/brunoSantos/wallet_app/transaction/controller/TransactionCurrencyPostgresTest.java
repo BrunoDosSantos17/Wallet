@@ -177,8 +177,8 @@ class TransactionCurrencyPostgresTest {
     @Test void native_buy_sell_commit_the_remaining_balance_without_currency_conversion() throws Exception {
         for (String currency : new String[]{"BRL", "USD"}) {
             var f = fixture();
-            var buy = json.readTree(submit(body(f, currency, "BUY", "1.5", "38.75", ""), 200));
-            submit(body(f, currency, "SELL", "0.5", "39.25", ""), 200);
+            var buy = json.readTree(submit(body(f, currency, "BUY", "1.5", "38.75", ""), 201));
+            submit(body(f, currency, "SELL", "0.5", "39.25", ""), 201);
             assertThat(state(f).quantity()).isEqualByComparingTo("1");
             assertThat(state(f).transactions()).isEqualTo(2);
             assertThat(buy.get("originalCurrency").asText()).isEqualTo(currency);
@@ -190,7 +190,7 @@ class TransactionCurrencyPostgresTest {
     }
 
     @Test void current_preview_is_requeried_over_real_http_and_audit_is_exact_in_postgres() throws Exception {
-        var f = fixture(); submit(order(f, "BRL", ""), 200);
+        var f = fixture(); submit(order(f, "BRL", ""), 201);
         var before = state(f);
         String challenge = submit(order(f, "USD", ""), 409);
         assertThat(state(f)).isEqualTo(before); // Challenge/cancel without confirmation has no write.
@@ -198,7 +198,7 @@ class TransactionCurrencyPostgresTest {
         mvc.perform(get("/transactions/exchange-rate")).andExpect(status().isOk());
         quote("USD", "BRL", "5.223456789");
         String confirmed = order(f, "USD", consent(challenge, "CURRENT", "999"));
-        var saved = json.readTree(submit(confirmed, 200));
+        var saved = json.readTree(submit(confirmed, 201));
         long id = saved.get("id").longValue();
         assertThat(saved.get("exchangeRate").isTextual()).isTrue();
         assertThat(saved.get("exchangeRate").asText()).isEqualTo("5.223456789");
@@ -213,7 +213,7 @@ class TransactionCurrencyPostgresTest {
     }
 
     @Test void manual_rate_limits_and_insufficient_sale_roll_back_real_commits_without_http() throws Exception {
-        var f = fixture(); submit(order(f, "BRL", ""), 200);
+        var f = fixture(); submit(order(f, "BRL", ""), 201);
         var before = state(f);
         String sale = body(f, "USD", "SELL", "0.75", "10.25", "");
         String challenge = submit(sale, 409);
@@ -222,27 +222,31 @@ class TransactionCurrencyPostgresTest {
         submit(body(f, "USD", "SELL", "0.75", "10.25", consent(challenge, "MANUAL", "5.12")), 409);
         assertThat(state(f)).isEqualTo(before);
         String buyChallenge = submit(order(f, "USD", ""), 409);
-        var saved = json.readTree(submit(order(f, "USD", consent(buyChallenge, "MANUAL", "5.12")), 200));
+        var saved = json.readTree(submit(order(f, "USD", consent(buyChallenge, "MANUAL", "5.12")), 201));
         assertThat(saved.get("price").decimalValue()).isEqualByComparingTo("52.48");
         assertThat(state(f).average()).isEqualByComparingTo("31.365");
         assertThat(requests.get()).isZero();
     }
 
     @Test void unavailable_invalid_pair_underflow_and_overflow_never_write_and_consent_can_retry() throws Exception {
-        var f = fixture(); submit(order(f, "BRL", ""), 200);
+        var f = fixture(); submit(order(f, "BRL", ""), 201);
         var before = state(f); String challenge = submit(order(f, "USD", ""), 409);
         String confirmed = order(f, "USD", consent(challenge, "CURRENT", null));
-        reply.set(new Reply(503, "{\"message\":\"fixture unavailable\"}")); submit(confirmed, 502);
+        for (int status : List.of(502, 503, 504)) {
+            reply.set(new Reply(status, "{\"message\":\"https://provider.invalid/?token=private\"}"));
+            assertThat(submit(confirmed, status)).contains("\"status\":" + status).doesNotContain("private", "https", "token");
+            assertThat(state(f)).isEqualTo(before);
+        }
         quote("EUR", "BRL", "5.12"); submit(confirmed, 502);
         quote("USD", "BRL", "0.00000000000000000001"); submit(confirmed, 400);
         quote("USD", "BRL", "1000000000000000000000000000000"); submit(confirmed, 400);
         assertThat(state(f)).isEqualTo(before);
-        quote("USD", "BRL", "5.12"); submit(confirmed, 200);
+        quote("USD", "BRL", "5.12"); submit(confirmed, 201);
         assertThat(state(f).transactions()).isEqualTo(2);
     }
 
     @Test void concurrent_confirmations_lock_and_revalidate_the_same_position_version_in_postgres() throws Exception {
-        var f = fixture(); submit(order(f, "BRL", ""), 200);
+        var f = fixture(); submit(order(f, "BRL", ""), 201);
         String challenge = submit(order(f, "USD", ""), 409);
         String confirmed = order(f, "USD", consent(challenge, "MANUAL", "5.12"));
         var start = new CountDownLatch(1);
@@ -252,7 +256,7 @@ class TransactionCurrencyPostgresTest {
         };
         try (var executor = Executors.newFixedThreadPool(2)) {
             var first = executor.submit(attempt); var second = executor.submit(attempt); start.countDown();
-            assertThat(List.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS))).containsExactlyInAnyOrder(200, 409);
+            assertThat(List.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS))).containsExactlyInAnyOrder(201, 409);
         }
         assertThat(state(f).transactions()).isEqualTo(2);
         assertThat(state(f).quantity()).isEqualByComparingTo("1");

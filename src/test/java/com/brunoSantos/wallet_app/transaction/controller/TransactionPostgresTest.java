@@ -65,7 +65,7 @@ class TransactionPostgresTest {
 
         String buy = mvc.perform(post("/transactions").contentType("application/json")
                 .content(request(wallet, ticker, "BUY", "1.500000000000", "38.75000000", "30/10/2026")))
-                .andExpect(status().isOk())
+                .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.type").value("BUY"))
                 .andExpect(jsonPath("$.ticker").value(ticker))
                 .andExpect(jsonPath("$.transactionDate").value("2026-10-30"))
@@ -77,7 +77,7 @@ class TransactionPostgresTest {
 
         String sell = mvc.perform(post("/transactions").contentType("application/json")
                 .content(request(wallet, ticker, "SELL", "0.500000000000", "39.25000000", "31/10/2026")))
-                .andExpect(status().isOk())
+                .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.type").value("SELL"))
                 .andExpect(jsonPath("$.transactionDate").value("2026-10-31"))
                 .andExpect(jsonPath("$.date").value(LocalDate.now().toString()))
@@ -120,7 +120,8 @@ class TransactionPostgresTest {
                 .hasMessageContaining("duplicada");
         mvc.perform(post("/transactions").contentType("application/json")
                 .content(request(wallet, ticker, "BUY", "1", "10", "29/10/2026")))
-                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").exists());
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.message").exists())
+                .andExpect(jsonPath("$.errors[0].field").value("date"));
         assertThat(jdbc.queryForObject("select count(*) from \"transaction\" where wallet_id=?",
                 Integer.class, wallet)).isEqualTo(1);
         assertThat(jdbc.queryForObject("select quantity from asset_position where wallet_id=? and asset_ticker=?",
@@ -133,7 +134,7 @@ class TransactionPostgresTest {
         when(assetProvider.validate(ticker)).thenReturn(info(ticker));
         String brl=request(wallet,ticker,"BUY","1","10.25","30/10/2026");
         try {
-            mvc.perform(post("/transactions").contentType("application/json").content(brl)).andExpect(status().isOk());
+            mvc.perform(post("/transactions").contentType("application/json").content(brl)).andExpect(status().isCreated());
             String usd=brl.replace("\"currency\":\"BRL\"","\"currency\":\"USD\"");
             String challenge=mvc.perform(post("/transactions").contentType("application/json").content(usd))
                     .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CONVERSION_REQUIRED"))
@@ -146,7 +147,7 @@ class TransactionPostgresTest {
                     new com.brunoSantos.wallet_app.integration.awesomeapi.dto.RawCurrencyQuote("USD","BRL",new BigDecimal("5.123456789"))));
             String confirmed=usd.substring(0,usd.length()-1)+conversion+"}";
             String saved=mvc.perform(post("/transactions").contentType("application/json").content(confirmed))
-                    .andExpect(status().isOk()).andExpect(jsonPath("$.currency").value("BRL"))
+                    .andExpect(status().isCreated()).andExpect(jsonPath("$.currency").value("BRL"))
                     .andExpect(jsonPath("$.originalCurrency").value("USD"))
                     .andExpect(jsonPath("$.exchangeRate").value("5.123456789"))
                     .andReturn().getResponse().getContentAsString();
@@ -172,7 +173,7 @@ class TransactionPostgresTest {
         try {
             when(assetProvider.validate(ticker)).thenReturn(new AssetTickerResult(ticker,ticker,false,
                     base.name(),base.longName(),"stock","stock",null,"USD",null,null,true,new BigDecimal("123.45")));
-            mvc.perform(post("/transactions").contentType("application/json").content(order)).andExpect(status().isOk());
+            mvc.perform(post("/transactions").contentType("application/json").content(order)).andExpect(status().isCreated());
             assertThat(jdbc.queryForObject("select quote_currency from asset where ticker=?",String.class,ticker)).isNull();
             org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder summary=
                     org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/wallet/infoBasica/"+wallet);
@@ -180,7 +181,7 @@ class TransactionPostgresTest {
                     .andExpect(jsonPath("$.avisos[0]").value("PatrimonioParcial"));
             when(assetProvider.validate(ticker)).thenReturn(new AssetTickerResult(ticker,ticker,false,
                     base.name(),base.longName(),"stock","stock",null,"BRL",null,null,true,new BigDecimal("123.45")));
-            mvc.perform(post("/transactions").contentType("application/json").content(order)).andExpect(status().isOk());
+            mvc.perform(post("/transactions").contentType("application/json").content(order)).andExpect(status().isCreated());
             assertThat(jdbc.queryForObject("select current_price from asset where ticker=?",BigDecimal.class,ticker)).isEqualByComparingTo("123.45");
             assertThat(jdbc.queryForObject("select quote_currency from asset where ticker=?",String.class,ticker)).isEqualTo("BRL");
             mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/wallet/"+wallet))

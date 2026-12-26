@@ -18,7 +18,7 @@ public class SmarterDividendProvider implements DividendProvider {
     public List<Event> getEvents(String ticker, AssetType type, LocalDate inicio, LocalDate fim) {
         var profile = client.profile(ticker);
         if (profile == null || profile.symbol() == null || !ticker.equalsIgnoreCase(profile.symbol()) || profile.dividend() == null)
-            throw conflict("Resposta SmarterDividends incompleta ou ativo divergente");
+            throw invalid("Resposta SmarterDividends incompleta ou ativo divergente");
         var payment = profile.dividend().lastPayment();
         if (payment == null) return List.of();
         try {
@@ -28,14 +28,14 @@ public class SmarterDividendProvider implements DividendProvider {
             var calendar = client.calendar(ex.toString());
             if (calendar == null || !ex.toString().equals(calendar.exDate()) || calendar.dividends() == null
                     || calendar.lastDayToBuy() == null || payment.amount() == null)
-                throw conflict("Calendário SmarterDividends incompleto");
+                throw invalid("Calendário SmarterDividends incompleto");
             var matching = calendar.dividends().stream().filter(e -> e != null && ticker.equalsIgnoreCase(e.symbol())
                     && payment.payDate().equals(e.payDate()) && e.amount() != null && e.amount().compareTo(payment.amount()) == 0).toList();
-            if (matching.size() != 1) throw conflict("Evento SmarterDividends ambíguo; revisão necessária");
+            if (matching.size() != 1) throw invalid("Evento SmarterDividends ambíguo; revisão necessária");
             return List.of(new Event("DIVIDENDO", LocalDate.parse(calendar.lastDayToBuy()), pay, payment.amount(), "USD", ex.toString()));
         } catch (java.time.DateTimeException | NullPointerException ex) {
-            throw conflict("Datas SmarterDividends ausentes ou inválidas");
+            throw invalid("Datas SmarterDividends ausentes ou inválidas");
         }
     }
-    private static ResponseStatusException conflict(String message) { return new ResponseStatusException(HttpStatus.CONFLICT, message); }
+    private static ResponseStatusException invalid(String message) { return new ResponseStatusException(HttpStatus.BAD_GATEWAY, message); }
 }

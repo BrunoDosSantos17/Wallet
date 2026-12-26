@@ -80,7 +80,7 @@ class WalletCurrencyIntegrationQaPostgresTest {
         try {
             LocalDate start = LocalDate.now();
             var saved = json.readTree(mvc.perform(post("/transactions").contentType("application/json").content(body))
-                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+                    .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
             assertThat(saved.hasNonNull("id")).isTrue();
             for (String field : new String[]{"nameWallet", "nameAsset", "quantity", "price", "date", "id", "type", "ticker", "transactionDate"})
                 assertThat(saved.hasNonNull(field)).as("I2 field %s", field).isTrue();
