@@ -2,6 +2,8 @@ name: Run Tests
 
 on:
 
+  workflow_dispatch:
+  merge_group:
   pull_request:
     branches:
       - '**'
@@ -10,6 +12,10 @@ jobs:
   test:
     name: Build and Test
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      checks: write
     services:
       postgres:
         image: postgres:17
@@ -40,25 +46,58 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
 
-      - name: Testes PostgreSQL obrigatórios da T1
+      - name: Testes, package e cobertura
+        run: sh mvnw -B -ntp clean verify
+
+      - name: Validar testes obrigatórios e cobertura de linhas
+        shell: python
         run: |
-          mvn -B -Dtest=FinancialPrecisionTest,PostgresPrecisionLimitsTest,TransactionConcurrencyTest,WalletLifecycleTest,FlywaySchemaPostgresTest test
-          for name in \
-            com.brunoSantos.wallet_app.position.repository.FinancialPrecisionTest \
-            com.brunoSantos.wallet_app.position.repository.PostgresPrecisionLimitsTest \
-            com.brunoSantos.wallet_app.transaction.service.TransactionConcurrencyTest \
-            com.brunoSantos.wallet_app.wallet.repository.WalletLifecycleTest \
-            com.brunoSantos.wallet_app.transaction.service.FlywaySchemaPostgresTest; do
-            report="target/surefire-reports/TEST-${name}.xml"
-            test -s "$report"
-            grep -Eq '<testsuite .*tests="[1-9][0-9]*"' "$report"
-            grep -Eq '<testsuite .*skipped="0"' "$report"
-          done
-      - name: Suíte, package e cobertura
-        run: mvn -B verify
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          required = """
+          com.brunoSantos.wallet_app.asset.service.AssetQuoteMigrationPostgresTest
+          com.brunoSantos.wallet_app.dividend.service.JnjFlowPostgresTest
+          com.brunoSantos.wallet_app.imports.controller.ImportHttpPostgresQaTest
+          com.brunoSantos.wallet_app.imports.service.ImportResourcePostgresTest
+          com.brunoSantos.wallet_app.integration.RepositoryIdentifiersPostgresTest
+          com.brunoSantos.wallet_app.integration.WalletFlowIntegrationTest
+          com.brunoSantos.wallet_app.position.repository.FinancialPrecisionTest
+          com.brunoSantos.wallet_app.position.repository.PostgresPrecisionLimitsTest
+          com.brunoSantos.wallet_app.transaction.controller.TransactionCurrencyPostgresTest
+          com.brunoSantos.wallet_app.transaction.controller.TransactionHistoryPostgresTest
+          com.brunoSantos.wallet_app.transaction.controller.TransactionPostgresTest
+          com.brunoSantos.wallet_app.transaction.controller.UnitPriceLimitPostgresTest
+          com.brunoSantos.wallet_app.transaction.controller.WalletCurrencyIntegrationQaPostgresTest
+          com.brunoSantos.wallet_app.transaction.service.CurrencyMigrationPostgresTest
+          com.brunoSantos.wallet_app.transaction.service.FlywaySchemaPostgresTest
+          com.brunoSantos.wallet_app.transaction.service.ImportMigrationPostgresTest
+          com.brunoSantos.wallet_app.transaction.service.TransactionConcurrencyTest
+          com.brunoSantos.wallet_app.wallet.controller.WalletPositionsPostgresTest
+          com.brunoSantos.wallet_app.wallet.controller.WalletSynchronizationPostgresTest
+          com.brunoSantos.wallet_app.wallet.repository.WalletLifecycleTest
+          """.split()
+          for name in required:
+              report = Path(f"target/surefire-reports/TEST-{name}.xml")
+              suite = ET.parse(report).getroot()
+              if int(suite.attrib["tests"]) == 0 or any(
+                  int(suite.attrib[key]) for key in ("skipped", "errors", "failures")
+              ):
+                  raise SystemExit(f"Suíte obrigatória incompleta ou com falhas: {name}")
+          print(f"{len(required)} suítes PostgreSQL aprovadas")
+          root = ET.parse("target/site/jacoco/jacoco.xml").getroot()
+          lines = root.find("counter[@type='LINE']")
+          covered = int(lines.attrib["covered"])
+          total = covered + int(lines.attrib["missed"])
+          minimum = 90
+          if total == 0:
+              raise SystemExit("JaCoCo sem linhas medidas")
+          print(f"Cobertura de linhas: {covered}/{total} ({covered / total:.2%})")
+          if covered * 100 < minimum * total:
+              raise SystemExit(f"Cobertura abaixo de {minimum}%")
 
       - name: Publicar relatório de testes
-        if: ${{ always() && hashFiles('**/surefire-reports/*.xml') != '' }}
+        if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && hashFiles('**/surefire-reports/*.xml') != '' }}
         uses: dorny/test-reporter@v2
         with:
           name: Resultados dos Testes
