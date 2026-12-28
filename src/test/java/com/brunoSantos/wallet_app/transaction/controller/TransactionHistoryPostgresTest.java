@@ -202,7 +202,7 @@ class TransactionHistoryPostgresTest {
     }
 
     private long wallet() {
-        return jdbc.queryForObject("insert into wallet (name) values ('I3 QA') returning id", Long.class);
+        return jdbc.queryForObject("insert into wallet (name) values (?) returning id", Long.class, "I3 QA " + UUID.randomUUID());
     }
 
     private void asset(String ticker) {

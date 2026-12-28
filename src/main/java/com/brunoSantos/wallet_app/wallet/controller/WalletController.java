@@ -155,7 +155,7 @@ public class WalletController {
 
     @PutMapping
     @Operation(summary = "Renomear carteira")
-    @ApiErrors({400, 404, 415})
+    @ApiErrors({400, 404, 409, 415})
     public WalletResponse renameWallet(@RequestBody @Valid UpdateWalletRequest updateWalletRequest) {
         return WalletResponse.fromEntity(walletService.update(updateWalletRequest));
     }

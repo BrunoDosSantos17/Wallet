@@ -8,13 +8,20 @@ import com.brunoSantos.wallet_app.dividend.repository.DividendoRecebidoRepositor
 import com.brunoSantos.wallet_app.integration.awesomeapi.client.AwesomeApiClient;
 import com.brunoSantos.wallet_app.integration.awesomeapi.dto.RawCurrencyQuote;
 import com.brunoSantos.wallet_app.wallet.domain.Wallet;
+import com.brunoSantos.wallet_app.wallet.exception.WalletExistsException;
 import com.brunoSantos.wallet_app.wallet.exception.WalletNotFoundException;
 import com.brunoSantos.wallet_app.wallet.repository.WalletRepository;
+import com.brunoSantos.wallet_app.shared.exception.InvalidParameterException;
+import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.postgresql.util.PSQLException;
+import org.postgresql.util.PSQLState;
+import org.postgresql.util.ServerErrorMessage;
+import org.springframework.dao.DataIntegrityViolationException;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -24,6 +31,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.ArgumentMatchers.any;
 
 @ExtendWith(MockitoExtension.class)
 class WalletServiceTest {
@@ -42,6 +51,50 @@ class WalletServiceTest {
 
     @InjectMocks
     private WalletService walletService;
+
+    @Test
+    void direct_create_rejects_invalid_names_before_accessing_repository() {
+        for (String name : java.util.Arrays.asList(null, "\u0085\u00a0", "A".repeat(256), "A\0Z")) {
+            assertThatThrownBy(() -> walletService.createWallet(name))
+                    .isInstanceOfSatisfying(InvalidParameterException.class,
+                            invalid -> assertThat(invalid.getField()).isEqualTo("name"));
+        }
+        verifyNoInteractions(walletRepository);
+    }
+
+    @Test
+    void localized_unique_violation_uses_structured_constraint_even_when_hibernate_cannot_extract_it() {
+        var repositoryFailure = integrityFailure(
+                serverError("23505", "uk_wallet_name_normalized", "Une clé dupliquée viole la contrainte unique"));
+        when(walletRepository.saveAndFlush(any(Wallet.class))).thenThrow(repositoryFailure);
+        assertThatThrownBy(() -> walletService.createWallet("Carteira"))
+                .isInstanceOf(WalletExistsException.class).hasCause(repositoryFailure);
+    }
+
+    @Test
+    void unrelated_errors_or_missing_structured_fields_are_not_wallet_name_conflicts() {
+        String misleadingMessage = "Texto menciona uk_wallet_name_normalized";
+        for (var driverError : List.of(
+                serverError("23505", "uk_asset_position_wallet_asset", misleadingMessage),
+                serverError("23505", null, misleadingMessage),
+                new PSQLException(misleadingMessage, PSQLState.UNIQUE_VIOLATION),
+                serverError("23503", "uk_wallet_name_normalized", misleadingMessage))) {
+            var repositoryFailure = integrityFailure(driverError);
+            when(walletRepository.saveAndFlush(any(Wallet.class))).thenThrow(repositoryFailure);
+            assertThatThrownBy(() -> walletService.createWallet("Carteira")).isSameAs(repositoryFailure);
+        }
+    }
+
+    private static DataIntegrityViolationException integrityFailure(PSQLException driverError) {
+        return new DataIntegrityViolationException("write failed",
+                new ConstraintViolationException("constraint unknown to Hibernate", driverError, (String) null));
+    }
+
+    private static PSQLException serverError(String state, String constraint, String message) {
+        var fields = "SERROR\0C" + state + "\0M" + message + "\0";
+        if (constraint != null) fields += "n" + constraint + "\0";
+        return new PSQLException(new ServerErrorMessage(fields + "\0"));
+    }
 
     @Test
     void converts_monthly_usd_and_reports_unavailable_exchange_without_blocking() {

@@ -1,5 +1,6 @@
 package com.brunoSantos.wallet_app.shared.config;
 
+import com.brunoSantos.wallet_app.wallet.domain.WalletName;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.media.Content;
@@ -54,6 +55,21 @@ public class OpenApiConfiguration {
                     if (NON_BLANK.equals(field.getPattern()) && Integer.valueOf(0).equals(field.getMinLength())) {
                         field.setMinLength(1);
                     }
+                }
+            }
+        };
+    }
+
+    @Bean
+    public OpenApiCustomizer walletNameInputPattern() {
+        return api -> {
+            var schemas = api.getComponents().getSchemas();
+            for (String type : Set.of("CreateWalletRequest", "UpdateWalletRequest")) {
+                Schema<?> request = schemas.get(type);
+                if (request != null && request.getProperties() != null) {
+                    var name = request.getProperties().get("name");
+                    // The Bean Validation pattern only checks for NUL after DTO normalization.
+                    if (name != null) name.setPattern(WalletName.INPUT_PATTERN);
                 }
             }
         };

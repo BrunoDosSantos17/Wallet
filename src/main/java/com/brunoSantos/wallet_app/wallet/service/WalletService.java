@@ -1,16 +1,19 @@
 package com.brunoSantos.wallet_app.wallet.service;
 
 import com.brunoSantos.wallet_app.wallet.domain.Wallet;
+import com.brunoSantos.wallet_app.wallet.domain.WalletName;
 import com.brunoSantos.wallet_app.wallet.dto.UpdateWalletRequest;
 import com.brunoSantos.wallet_app.wallet.dto.WalletBasicInfoResponse;
 import com.brunoSantos.wallet_app.wallet.exception.WalletExistsException;
 import com.brunoSantos.wallet_app.wallet.exception.WalletNotFoundException;
+import com.brunoSantos.wallet_app.wallet.repository.WalletNameConflict;
 import com.brunoSantos.wallet_app.wallet.repository.WalletRepository;
 import com.brunoSantos.wallet_app.position.domain.AssetPosition;
 import com.brunoSantos.wallet_app.position.repository.AssetPositionRepository;
 import com.brunoSantos.wallet_app.dividend.repository.DividendoRecebidoRepository;
 import com.brunoSantos.wallet_app.integration.awesomeapi.client.AwesomeApiClient;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -39,12 +42,7 @@ public class WalletService {
     private static final BigDecimal HUNDRED = new BigDecimal("100");
 
     public Wallet createWallet(String name) {
-
-        if(walletRepository.findByName(name).isPresent()) {
-            throw new WalletExistsException();
-        };
-
-        return walletRepository.save(Wallet.builder().name(name).build());
+        return saveWallet(Wallet.builder().name(WalletName.requireValid(name)).build());
     }
 
     public Wallet findById(Long id) {
@@ -151,13 +149,21 @@ public class WalletService {
         if (walletRepository.deleteWalletAndDependents(id) == 0) throw new WalletNotFoundException();
     }
 
+    @Transactional
     public Wallet update(UpdateWalletRequest updateWallet) {
-        var wallet =  walletRepository.findById(updateWallet.id())
+        String name = WalletName.requireValid(updateWallet.name());
+        var wallet = walletRepository.findByIdForUpdate(updateWallet.id())
                 .orElseThrow(WalletNotFoundException::new);
+        wallet.setName(name);
+        return saveWallet(wallet);
+    }
 
-        wallet.setName(updateWallet.name());
-
-        return walletRepository.save(wallet);
-
+    private Wallet saveWallet(Wallet wallet) {
+        try {
+            return walletRepository.saveAndFlush(wallet);
+        } catch (DataIntegrityViolationException ex) {
+            if (WalletNameConflict.matches(ex)) throw new WalletExistsException(ex);
+            throw ex;
+        }
     }
 }
