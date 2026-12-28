@@ -21,6 +21,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
@@ -40,6 +41,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -166,6 +171,9 @@ class WalletFlowIntegrationTest {
         assertThat(wallet.path("201").path("headers").has("Location")).isTrue();
         assertThat(wallet.path("201").toString()).contains("#/components/schemas/WalletResponse");
         assertThat(wallet.path("400").toString()).contains("#/components/schemas/ErrorResponse");
+        var rename = paths.path("/wallet").path("put").path("responses");
+        assertThat(rename.propertyNames()).containsExactlyInAnyOrder("200", "400", "404", "409", "415");
+        assertThat(rename.path("409").toString()).contains("#/components/schemas/ErrorResponse");
         assertThat(paths.path("/wallet").path("get").path("responses").propertyNames()).containsExactly("200");
         var trade = paths.path("/transactions").path("post").path("responses");
         assertThat(trade.propertyNames()).containsExactlyInAnyOrder("201", "400", "404", "409", "415", "502", "503", "504");
@@ -203,6 +211,10 @@ class WalletFlowIntegrationTest {
     @Test
     void generated_response_schemas_accept_explicit_nulls_without_relaxing_input_enums() {
         var spec = api.get().uri("/v3/api-docs").retrieve().body(JsonNode.class);
+        assertThat(spec.path("paths").path("/wallet").path("post").path("requestBody").toString())
+                .contains("#/components/schemas/CreateWalletRequest");
+        assertThat(spec.path("paths").path("/wallet").path("put").path("requestBody").toString())
+                .contains("#/components/schemas/UpdateWalletRequest");
         assertThat(spec.path("openapi").asString()).startsWith("3.1.");
         var schemas = spec.path("components").path("schemas");
         var position = schemas.path("AssetPositionResponse").path("properties");
@@ -285,10 +297,21 @@ class WalletFlowIntegrationTest {
         var key = schemas.path("ConversionRequest").path("properties").path("operationKey");
         var pathTicker = spec.path("paths").path("/teste/assets/{ticker}/update-price")
                 .path("post").path("parameters").path(0).path("schema");
-        for (var field : List.of(create.path("name"), update.path("name"), transaction.path("ticker"))) {
-            assertThat(field.path("maxLength").asInt()).isEqualTo(255);
+        for (var field : List.of(create.path("name"), update.path("name"))) {
+            assertThat(field.path("minLength").asInt()).isOne();
+            assertThat(field.has("maxLength")).isFalse(); // Only the normalized value has a maximum.
+            assertThat(field.path("description").asString()).contains("255", "após remover espaços");
+            var pattern = Pattern.compile(field.path("pattern").asString());
+            for (String invalid : List.of("", " \t\n\u2003", "\u00a0\u0085", "\0A", "A\0Z", "A\0", "\0")) {
+                assertThat(pattern.matcher(invalid).find()).isFalse();
+            }
+            for (String valid : List.of(" A ", "\u00a0 Café \u202f\n", "\u00a0" + "😀".repeat(255) + "\n")) {
+                assertThat(pattern.matcher(valid).find()).isTrue();
+            }
         }
-        for (var field : List.of(create.path("name"), update.path("name"), transaction.path("ticker"),
+        System.out.printf("wallet-name-openapi: [%s,%s]%n", create.path("name"), update.path("name"));
+        assertThat(transaction.path("ticker").path("maxLength").asInt()).isEqualTo(255);
+        for (var field : List.of(transaction.path("ticker"),
                 transaction.path("assetType"), key, pathTicker)) {
             assertThat(field.path("minLength").asInt(-1)).as(field.toString()).isOne();
             var pattern = Pattern.compile(field.path("pattern").asString());
@@ -302,13 +325,18 @@ class WalletFlowIntegrationTest {
         }
         assertThat(transaction.path("price").path("maximum").asInt()).isEqualTo(1_000_000);
 
-        var wallet = createNamed("W".repeat(255 - suffix.length()) + suffix);
+        var maxName = "😀".repeat(255 - suffix.length()) + suffix;
+        var wallet = createNamed("\u00a0 " + maxName + " \u2003", maxName);
+        assertThat(rename(wallet.id(), " \u202f" + maxName + "\u0085 ").getBody()).isEqualTo(wallet);
         var before = read(wallet);
-        for (String invalid : List.of("", " \t\n\u2003", "X".repeat(256))) {
+        for (String invalid : List.of("", " \t\n\u2003", "\u00a0\u0085", " " + maxName + "😀 ",
+                "\0A", "A\0Z", "A\0", "\0")) {
             assertInvalid("name", () -> api.post().uri("/wallet").body(Map.of("name", invalid))
                     .retrieve().toBodilessEntity());
             assertInvalid("name", () -> api.put().uri("/wallet").body(Map.of("id", wallet.id(), "name", invalid))
                     .retrieve().toBodilessEntity());
+        }
+        for (String invalid : List.of("", " \t\n\u2003", "X".repeat(256))) {
             assertInvalid("ticker", () -> trade(wallet, invalid, "BUY", 1, 1));
         }
         assertInvalid("id", () -> api.put().uri("/wallet").body(Map.of("id", 0, "name", "A"))
@@ -327,11 +355,29 @@ class WalletFlowIntegrationTest {
         assertInvalid("price", () -> trade(wallet, tickerA, "BUY", 1, 0));
         assertThat(read(wallet)).isEqualTo(before);
 
-        var renamed = api.put().uri("/wallet").body(Map.of("id", wallet.id(), "name", "A"))
+        var renamed = api.put().uri("/wallet").body(Map.of("id", wallet.id(), "name", "\u202F A \t"))
                 .retrieve().body(WalletResponse.class);
         assertThat(renamed.name()).isEqualTo("A");
         trade(renamed, maxTicker, "BUY", 1, 1);
         assertBalance(read(renamed), maxTicker, 1, 1, 1, 25);
+    }
+
+    @Test
+    void wallet_names_match_sigma_case_variants_but_keep_accents_significant() {
+        var sigma = createNamed(" \u00a0Σ " + suffix, "Σ " + suffix);
+        var accented = createNamed("Café " + suffix);
+        var unaccented = createNamed("Cafe " + suffix);
+        String finalSigma = "ς " + suffix;
+        assertWalletConflict(assertThrows(HttpClientErrorException.Conflict.class,
+                () -> postWallet("\t" + finalSigma + "\u202f")));
+        assertWalletConflict(assertThrows(HttpClientErrorException.Conflict.class,
+                () -> rename(accented.id(), finalSigma)));
+        assertThat(read(accented).wallet()).isEqualTo(accented);
+        assertThat(read(unaccented).wallet()).isEqualTo(unaccented);
+        var response = rename(sigma.id(), finalSigma);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody().name()).isEqualTo(finalSigma);
+        assertThat(response.getBody().id()).isEqualTo(sigma.id());
     }
 
     private void assertInvalid(String field, Executable request) {
@@ -355,6 +401,97 @@ class WalletFlowIntegrationTest {
         assertThat(invalid.getResponseBodyAs(ErrorResponse.class).errors())
                 .extracting(ErrorResponse.FieldError::field).containsExactlyInAnyOrder("id", "name");
         assertThat(read(wallet).wallet().name()).isEqualTo(wallet.name());
+    }
+
+    @Test
+    void renames_to_own_name_but_not_another_wallet_preserving_accents_and_cascade_contract() {
+        var accented = createNamed("  Ações " + suffix + "\u00a0", "Ações " + suffix);
+        var unaccented = createNamed("Acoes " + suffix);
+        assertWalletConflict(assertThrows(HttpClientErrorException.Conflict.class,
+                () -> rename(unaccented.id(), "\u202f AÇÕES " + suffix + "\t")));
+        assertThat(read(unaccented).wallet().name()).isEqualTo(unaccented.name());
+        assertThat(rename(accented.id(), accented.name()).getStatusCode()).isEqualTo(HttpStatus.OK);
+        var upper = rename(accented.id(), "AÇÕES " + suffix).getBody();
+        assertThat(upper.id()).isEqualTo(accented.id());
+        assertThat(upper.name()).isEqualTo("AÇÕES " + suffix);
+        assertThat(read(upper).wallet()).isEqualTo(upper);
+
+        var deletion = api.delete().uri("/wallet/{id}", accented.id()).retrieve().toEntity(String.class);
+        assertThat(deletion.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(deletion.getBody()).isNull();
+        created.remove(accented.id());
+        assertThat(assertThrows(HttpClientErrorException.NotFound.class,
+                () -> rename(accented.id(), accented.name())).getResponseBodyAs(ErrorResponse.class).code())
+                .isEqualTo("WALLET_NOT_FOUND");
+        assertThat(assertThrows(HttpClientErrorException.NotFound.class,
+                () -> api.delete().uri("/wallet/{id}", accented.id()).retrieve().toBodilessEntity())
+                .getResponseBodyAs(ErrorResponse.class).code()).isEqualTo("WALLET_NOT_FOUND");
+    }
+
+    @Test
+    void concurrent_creates_of_equivalent_names_return_one_201_and_one_409() throws Exception {
+        String first = "Café " + suffix, second = "CAFÉ " + suffix;
+        var results = race(() -> postWallet(" \t" + first), () -> postWallet(second + "\u2003"));
+        var winners = results.stream().filter(result -> result.getStatusCode().is2xxSuccessful()).toList();
+        winners.forEach(winner -> created.add(winner.getBody().id()));
+        assertThat(winners).singleElement().satisfies(winner -> {
+            assertThat(winner.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+            assertThat(winner.getHeaders().getLocation()).hasToString("/wallet/" + winner.getBody().id());
+            assertThat(winner.getBody().name()).isIn(first, second);
+        });
+        assertThat(jdbc.queryForList("select name from wallet where name in (?, ?)", String.class, first, second))
+                .containsExactly(winners.getFirst().getBody().name());
+    }
+
+    @Test
+    void concurrent_renames_to_equivalent_names_preserve_the_losing_wallet() throws Exception {
+        var first = create("Primeira");
+        var second = create("Segunda");
+        String firstTarget = "Leilão " + suffix, secondTarget = "LEILÃO " + suffix;
+        var results = race(() -> rename(first.id(), firstTarget), () -> rename(second.id(), " " + secondTarget));
+        assertThat(results).filteredOn(result -> result.getStatusCode().is2xxSuccessful()).singleElement()
+                .satisfies(winner -> {
+                    assertThat(winner.getStatusCode()).isEqualTo(HttpStatus.OK);
+                    var wallet = winner.getBody();
+                    assertThat(read(wallet).wallet()).isEqualTo(wallet);
+                    if (wallet.id().equals(first.id())) {
+                        assertThat(wallet.name()).isEqualTo(firstTarget);
+                        assertThat(read(second).wallet()).isEqualTo(second);
+                    } else {
+                        assertThat(wallet.id()).isEqualTo(second.id());
+                        assertThat(wallet.name()).isEqualTo(secondTarget);
+                        assertThat(read(first).wallet()).isEqualTo(first);
+                    }
+                });
+    }
+
+    private List<ResponseEntity<WalletResponse>> race(Callable<ResponseEntity<WalletResponse>> first,
+                                                      Callable<ResponseEntity<WalletResponse>> second) throws Exception {
+        var barrier = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var results = pool.invokeAll(List.of(first, second).stream().map(action ->
+                    (Callable<ResponseEntity<WalletResponse>>) () -> {
+                        barrier.await(10, TimeUnit.SECONDS);
+                        try {
+                            return action.call();
+                        } catch (HttpClientErrorException.Conflict conflict) {
+                            assertWalletConflict(conflict);
+                            return ResponseEntity.status(HttpStatus.CONFLICT).build();
+                        }
+                    }).toList());
+            return List.of(results.get(0).get(), results.get(1).get());
+        }
+    }
+
+    private void assertWalletConflict(HttpClientErrorException.Conflict conflict) {
+        var error = conflict.getResponseBodyAs(ErrorResponse.class);
+        assertThat(error.status()).isEqualTo(409);
+        assertThat(error.code()).isEqualTo("WALLET_EXISTS");
+        assertThat(error.errors()).extracting(ErrorResponse.FieldError::field).containsExactly("name");
+    }
+
+    private ResponseEntity<WalletResponse> rename(long id, String name) {
+        return api.put().uri("/wallet").body(Map.of("id", id, "name", name)).retrieve().toEntity(WalletResponse.class);
     }
 
     @Test
@@ -398,14 +535,22 @@ class WalletFlowIntegrationTest {
     }
 
     private WalletResponse createNamed(String name) {
-        var response = api.post().uri("/wallet").body(Map.of("name", name)).retrieve().toEntity(WalletResponse.class);
+        return createNamed(name, name);
+    }
+
+    private WalletResponse createNamed(String name, String normalized) {
+        var response = postWallet(name);
         var wallet = response.getBody();
         created.add(wallet.id());
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(response.getHeaders().getLocation()).hasToString("/wallet/" + wallet.id());
-        assertThat(wallet.name()).isEqualTo(name);
+        assertThat(wallet.name()).isEqualTo(normalized);
         assertThat(wallet.assetPositions()).isEmpty();
         return wallet;
+    }
+
+    private ResponseEntity<WalletResponse> postWallet(String name) {
+        return api.post().uri("/wallet").body(Map.of("name", name)).retrieve().toEntity(WalletResponse.class);
     }
 
     private TransactionResponse trade(WalletResponse wallet, String ticker, String type, int quantity, int price) {

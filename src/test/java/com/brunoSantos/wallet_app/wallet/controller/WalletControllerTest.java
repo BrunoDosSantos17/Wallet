@@ -5,6 +5,7 @@ import com.brunoSantos.wallet_app.asset.domain.AssetType;
 import com.brunoSantos.wallet_app.asset.service.AssetPriceScheduler;
 import com.brunoSantos.wallet_app.position.domain.AssetPosition;
 import com.brunoSantos.wallet_app.wallet.domain.Wallet;
+import com.brunoSantos.wallet_app.wallet.dto.UpdateWalletRequest;
 import com.brunoSantos.wallet_app.wallet.exception.WalletNotFoundException;
 import com.brunoSantos.wallet_app.wallet.exception.WalletExistsException;
 import com.brunoSantos.wallet_app.wallet.refresh.WalletPriceRefreshService;
@@ -110,12 +111,21 @@ class WalletControllerTest {
     void create_points_to_wallet_and_duplicate_is_conflict() throws Exception {
         when(walletService.createWallet("Principal")).thenReturn(Wallet.builder().id(1L).name("Principal").build())
                 .thenThrow(new WalletExistsException());
-        String body = "{\"name\":\"Principal\"}";
+        String body = "{\"name\":\"  Principal\\t\"}";
         mockMvc.perform(post("/wallet").contentType("application/json").content(body))
                 .andExpect(status().isCreated()).andExpect(header().string("Location", "/wallet/1"))
                 .andExpect(jsonPath("$.id").value(1));
         mockMvc.perform(post("/wallet").contentType("application/json").content(body))
                 .andExpect(status().isConflict()).andExpect(header().doesNotExist("Location"))
+                .andExpect(jsonPath("$.code").value("WALLET_EXISTS"))
+                .andExpect(jsonPath("$.errors[0].field").value("name"));
+    }
+
+    @Test
+    void rename_reports_name_conflict_using_the_same_field_error_as_create() throws Exception {
+        when(walletService.update(new UpdateWalletRequest("Principal", 1L))).thenThrow(new WalletExistsException());
+        mockMvc.perform(put("/wallet").contentType("application/json").content("{\"id\":1,\"name\":\" Principal \"}"))
+                .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("WALLET_EXISTS"))
                 .andExpect(jsonPath("$.errors[0].field").value("name"));
     }

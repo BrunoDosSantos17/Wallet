@@ -23,7 +23,7 @@ class AssetQuoteMigrationPostgresTest {
                 sql.execute("set search_path to \""+schema+"\"");
                 sql.execute("insert into asset(ticker,type,current_price) values('UNKNOWN','STOCK',123.45)");
             }
-            var flyway=Flyway.configure().dataSource(url,user,password).schemas(schema).defaultSchema(schema).load();
+            var flyway=Flyway.configure().dataSource(url,user,password).schemas(schema).defaultSchema(schema).target("7").load();
             assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);flyway.validate();
             try(var c=DriverManager.getConnection(url,user,password);var sql=c.createStatement()) {
                 sql.execute("set search_path to \""+schema+"\"");

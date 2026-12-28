@@ -82,6 +82,8 @@ class WalletLifecycleTest {
             jdbc.update("insert into asset(ticker) values (?)", ticker);
             wallet = jdbc.queryForObject("insert into wallet(name) values ('T1 rollback') returning id", Long.class);
             long position = position(wallet, ticker);
+            jdbc.update("insert into \"transaction\"(wallet_id, asset_ticker, type, quantity, price)"
+                    + " values (?, ?, 'BUY', 1, 1)", wallet, ticker);
             jdbc.update("insert into dividendo_recebido(id_asset_position, valor_dividendo, tipo_provento, data_pagamento) values (?, 1, 'JCP', current_date)", position);
             jdbc.execute("create table " + table + " (wallet_id bigint references wallet(id))");
             jdbc.update("insert into " + table + "(wallet_id) values (?)", wallet);
@@ -89,6 +91,7 @@ class WalletLifecycleTest {
             assertThatThrownBy(() -> service.delete(walletId)).isInstanceOf(DataIntegrityViolationException.class);
             assertThat(count("select count(*) from wallet where id = ?", walletId)).isEqualTo(1);
             assertThat(count("select count(*) from asset_position where id = ?", position)).isEqualTo(1);
+            assertThat(count("select count(*) from \"transaction\" where wallet_id = ?", walletId)).isEqualTo(1);
             assertThat(count("select count(*) from dividendo_recebido where id_asset_position = ?", position)).isEqualTo(1);
         } finally {
             jdbc.execute("drop table if exists " + table);
